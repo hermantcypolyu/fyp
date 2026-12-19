@@ -507,6 +507,15 @@ def _rebuild_public_traces(run_dir: Path, attempts: dict[str, dict[str, dict[str
         path = run_dir / arm / "rollouts.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(".rollouts.jsonl.tmp")
+        if path.is_symlink():
+            raise Phase8ExecutionError(f"refusing to replace symlinked public trace: {path}")
+        if tmp.exists():
+            raise Phase8ExecutionError(f"stale public trace temporary file exists: {tmp}")
+        if path.is_file():
+            previous_rows = list(read_jsonl(path))
+            if len(previous_rows) > len(rows) or previous_rows != rows[: len(previous_rows)]:
+                raise Phase8ExecutionError(f"public trace disagrees with immutable attempts: {path}")
+            log.info("Verified existing public trace prefix before rebuilding %s", path)
         write_jsonl(rows, tmp)
         with tmp.open("rb") as handle:
             os.fsync(handle.fileno())
