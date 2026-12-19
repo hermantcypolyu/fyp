@@ -16,6 +16,9 @@ from analysis.sampling_seeds import (
 
 BASE_MODEL_NAME = "Qwen/Qwen2.5-Coder-3B-Instruct"
 BASE_MODEL_REVISION = "488639f1ff808d1d3d0ba301aef8c11461451ec5"
+PHASE8_RUN_ID = "phase8_train_validation_3b_paired_v3"
+PHASE8_CONTEXT_POLICY_VERSION = "phase8_structured_context_v1"
+PHASE8_CONTEXT_POLICY_RELATIVE = "configs/eval/phase8_context_policy.json"
 EXPECTED_ADAPTER_SHA256 = "073e609435a14d7edcd53974028714b61dd5eb4f63398d1fd0376a5d1e3b388b"
 EXPECTED_PHASE7_MANIFEST_SHA256 = "697671afc1b5d72e24adb1a27e4c1a324c98dbc5cd2c23d63f879f53fe2207c6"
 PHASE7_MANIFEST_RELATIVE = "results/phase7/phase7_grpo_feasibility_20261219_input_manifest_6093454.json"

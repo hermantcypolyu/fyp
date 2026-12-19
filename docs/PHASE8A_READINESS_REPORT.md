@@ -2,27 +2,27 @@
 
 ## Status
 
-**The Phase 8 paired execution engine is implemented; one matched pair has run.**
-The first pair is valid but does not constitute a complete evaluation. Resume of
-the original `phase8_train_validation_3b_paired_v1` run remains blocked by the
-execution-source provenance guard. A validated `--run-id` option now permits a
-new run under a separate, fresh directory; no performance conclusion or Phase 8
-readiness claim is supported.
+**Phase 8 v3 CPU infrastructure is implemented and its CPU preflight passes.**
+No v3 model inference or evaluation has run. The existing v2 run remains
+immutable, including its context-budget failure; its 78 valid matched pairs are
+not v3 evidence. This report does not claim Phase 8 READY or any model
+improvement.
 
 ## Verified repository facts
 
 - Branch: `phase7-gpu-validation`
-- Git commit used by the frozen manifest:
-  `6093454e261b88c0738f02a0bb3aeab1cbc0988b`
-- The reported manifest SHA-256 at the first implementation handoff was
-  `697671afc1b5d72e24adb1a27e4c1a324c98dbc5cd2c23d63f879f53fe2207c6`.
+- Git HEAD used by the regenerated v3 manifest:
+  `61e3770b92c493c6f798172354639ab2ada12c87`. The evaluation entry point also
+  binds the committed evaluator revision and source hashes for each run.
+- The regenerated v3 validation manifest SHA-256 is
+  `000f505b3456e70061b88f4b0bb906718dedf76fafce703ef7e0b9513bdd2cdf`.
+- The context-policy file SHA-256 is
+  `2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9`.
 - The Phase 7 adapter checkpoint tree SHA-256 was verified as
   `073e609435a14d7edcd53974028714b61dd5eb4f63398d1fd0376a5d1e3b388b`.
-- The first Phase 8 pair artifact records task `bugfix_dotenv_bom_prefix`,
+- The older v1 diagnostic pair records task `bugfix_dotenv_bom_prefix`,
   rollout index `0`, matched seed `512408944`, reward `-1.0` in each arm, and
-  no infrastructure failure. The frozen validation manifest contains 200 pairs.
-- The pair spans 38.14618 seconds from the base row start to the LoRA row finish;
-  that single observation is only a rough runtime basis.
+  no infrastructure failure. It is not v3 evidence.
 - The pinned Phase 7 training task was
   `bugfix_offbyone_pagination`; it is excluded from the frozen 25-task validation
   allowlist.
@@ -30,6 +30,13 @@ readiness claim is supported.
   bootstrap and paired sign-flip analysis.
 - The held-out seal remains sealed and is checked without opening held-out task
   contents.
+- The regenerated v3 manifest contains 25 train-only tasks and 200 matched
+  task/seed entries. Its task list, full seed schedule, and seed-plan SHA-256
+  are identical to the tracked pre-v3 manifest. The excluded Phase 7 task
+  remains `bugfix_offbyone_pagination`.
+- The v3 policy is `phase8_structured_context_v1`; the pinned Phase 7 checkpoint
+  SHA-256 remains
+  `073e609435a14d7edcd53974028714b61dd5eb4f63398d1fd0376a5d1e3b388b`.
 
 ## Evaluator architecture
 
@@ -70,7 +77,13 @@ CPU regression coverage checks base-vs-LoRA request routing and identical
 sampling, inference-mode wrapping, held-out path denial, per-episode session
 isolation, trace identity checks, and that verifier output is absent from later
 agent prompts. These checks use fakes and do not load a model or execute GPU
-inference.
+inference. Structured context compaction preserves the system/task prompts,
+replaces older complete tool-call/reply pairs with deterministic hash records,
+and retains the latest four pairs. Exact chat-template token IDs are passed
+directly to vLLM `generate`; returned prompt IDs are checked for equality.
+Complete raw tool evidence is persisted in per-attempt owner-only immutable
+sidecars. Runtime equivalence with the installed tokenizer/vLLM engine has not
+been exercised because inference was not authorized.
 
 ## Validation manifest
 
@@ -81,6 +94,9 @@ inference.
 - 200 base/LoRA pair keys
 - `bugfix_offbyone_pagination` excluded
 - no held-out task IDs
+- v3 run ID: `phase8_train_validation_3b_paired_v3`
+- context policy SHA-256:
+  `2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9`
 
 ## Phase 8 execution-engine changes
 
@@ -90,70 +106,56 @@ inference.
 - `scripts/phase8_cpu_preflight.py` (frozen manifest and seed/guard checks)
 - `scripts/collect_baseline_rollouts.py` (optional arm checkpoint identity)
 - `training/vllm_adapter.py` (optional vLLM LoRA request routing)
+- `analysis/context_budget.py` (exact renderer and structured history compaction)
+- `analysis/tests/test_context_budget.py` (structured compaction regressions)
+- `training/tests/test_vllm_adapter.py` (exact-token-ID generation-path regressions)
+- `configs/eval/phase8_context_policy.json` (frozen v3 context policy)
 - `docs/PHASE8A_READINESS_REPORT.md`
 
 ## CPU test results
 
-- Focused Phase 8 tests: `9 passed`
-- Extended CPU compatibility suite: `45 passed`, including the Phase 8
-  protocol/analysis, execution-engine, native vLLM adapter, and Phase 6
-  collector regression tests
-- Phase 8 run-identity, execution, and protocol tests: `30 passed`, including
-  safe CLI parsing/default, fresh-directory isolation, provenance digest binding,
-  completed-pair reuse, invalid/incomplete artifacts, frozen seed/provenance
-  mismatch, duplicate pair identity, and public-trace overwrite protection
+- Focused context-budget, Phase 8 evaluation/execution, and native adapter CPU
+  suites: `90 passed`
 - Full repository CPU suite: new/Phase 8 tests passed; 6 pre-existing historical
-  artifact failures remained in the checkout:
-  - 2 historical rollout progress-data failures
-  - 4 missing Phase 6I evidence-directory failures
+  artifact failures were reported in an earlier checkout; the full repository
+  suite was not rerun for this v3 implementation.
 - Ruff lint: `All checks passed`
 - Ruff format: changed Python files pass `ruff format --check`
 - Manifest verification: `Phase 8A CPU preflight passed`
+- Held-out seal verification: passed through the CPU preflight.
+- Phase 8 v2 artifacts remain unchanged. The v2 `run_manifest.json` SHA-256 is
+  `bd6062e38c06f736c298c651e562af13dc6a9afcc7b76b968cd4f8738361241c`; the
+  v2 `infrastructure_failures.jsonl` SHA-256 is
+  `96892aaa80dd0e222643dbdb3481b7b80c4fd709899bca006ea29271fa13e465`.
 
 ## Run identity and remaining blockers
 
-- `--run-id` defaults to the legacy `phase8_train_validation_3b_paired_v1` name
-  for CLI compatibility. New work must pass a distinct safe ID; the proposed
-  `phase8_train_validation_3b_paired_v2` output directory was confirmed absent
-  during implementation.
-- IDs are restricted to 1-64 lowercase letters/digits, start with a letter,
-  and use underscore-separated segments. Every output path and rollout identity
-  derives from the selected ID. A new run refuses any existing output directory;
-  resume only reads the selected ID's directory and never falls back to another.
-- The run manifest binds the ID to the evaluator Git commit and source SHA-256,
-  frozen validation-manifest SHA-256, pinned base revision, and LoRA checkpoint
-  SHA-256. Resume re-verifies these values and rejects mismatches. Attempt, pair,
-  failure, and public trace identities carry the same run ID.
-- The original v1 run remains immutable and cannot be resumed with changed
-  evaluator provenance. The v2 run-ID change does not rewrite, migrate, or
-  resume those artifacts.
-
-- 199 of 200 matched pairs remain.
-- The saved run manifest pins commit `c7fd8e5d513889d3fbad48d97e94284ec50cba71`.
-  The current evaluator source hash differs at `scripts/evaluate_phase8.py`.
-  The CLI rejects resume; do not bypass these checks or edit the existing
-  results. A fresh run is a separate experiment and will have its own provenance.
-- GPU 0 visibility, local vLLM version, and model-load compatibility are not
-  re-verified in this audit.
+- The fresh v3 run ID is `phase8_train_validation_3b_paired_v3`; v2 evidence is
+  rejected as v3 input. The output directory is distinct, and fresh-run/resume
+  checks remain bound to run ID, evaluator Git/source hashes, manifest hash,
+  model revision, checkpoint hash, and context-policy hash.
+- No v3 pairs have been executed. Actual tokenizer/vLLM runtime compatibility,
+  GPU 0 model-load compatibility, and the complete 200-pair run remain
+  unverified.
 - Held-out evaluation remains sealed and must not be run during Phase 8A.
+- The clean-Git execution preflight must pass before any evaluation starts.
 - No complete Phase 8 result or improvement claim exists.
 
-## Exact fresh one-pair GPU 0 verification command
+## Exact CPU preflight command for later GPU 0 authorization
 
-Run only after the implementation is committed and GPU 0 inference is separately
-authorized. This does not resume v1, and is only a one-pair inference smoke test,
-not the complete Phase 8 evaluation:
+Run after the implementation is committed. This verifies host/provenance
+preconditions only; it does not load a model or execute inference:
 
 ```bash
 cd /home/hermanyeung/fyp-phase7-tracked && \
-CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-  uv run python scripts/evaluate_phase8.py --execute-inference \
-    --run-id phase8_train_validation_3b_paired_v2 --pair-limit 1 --require-clean-git
+CUDA_VISIBLE_DEVICES=0 \
+  uv run python scripts/evaluate_phase8.py \
+    --run-id phase8_train_validation_3b_paired_v3 \
+    --preflight-only --require-clean-git
 ```
 
 ## Existing-run resume status
 
-**There is no safe command to resume the existing run in the current state.**
-Do not pass `--resume` with v2; it has no existing run directory. The old v1
-artifacts remain blocked by the provenance mismatch. Do not alter the saved
-manifest/results to force continuation.
+**Do not resume v2 as v3.** Its context-budget infrastructure failure is
+preserved and invalidates completion. A v3 evaluation must start in its fresh
+run directory after separate authorization; no GPU inference was run here.

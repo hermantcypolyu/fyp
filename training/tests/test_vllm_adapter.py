@@ -26,6 +26,19 @@ class FakeEngine:
         return [self.output]
 
 
+class GenerateEngine:
+    def __init__(self, output):
+        self.output = output
+        self.calls = []
+
+    def chat(self, *_args, **_kwargs):
+        pytest.fail("pre-rendered prompts must use the exact-token-ID generation path")
+
+    def generate(self, inputs, *, sampling_params, use_tqdm, lora_request=None):
+        self.calls.append((inputs, sampling_params, use_tqdm, lora_request))
+        return [self.output]
+
+
 class DelayedEngine(FakeEngine):
     def chat(self, messages, *, sampling_params, use_tqdm):
         time.sleep(0.01)
@@ -118,6 +131,49 @@ def test_native_adapter_preserves_sampling_and_extracts_sampled_token_logprobs()
     assert trace_turn["generation_token_ids"] == [20, 21]
     assert trace_turn["generation_log_probs"] == [-0.2, -0.3]
     assert trace_turn["prompt_token_ids"] == [10, 11]
+
+
+def test_native_adapter_passes_exact_preflight_token_ids_to_generate():
+    token_ids = [10, 11, 12, 13]
+    engine = GenerateEngine(make_engine_output(prompt_token_ids=token_ids))
+    lora_request = object()
+    adapter = NativeVLLMAdapter(
+        engine,
+        FakeSamplingParams,
+        model_name="pinned-model",
+        lora_request=lora_request,
+    )
+
+    response = adapter.create_chat_completion(
+        model="pinned-model",
+        messages=[{"role": "user", "content": "not rerendered"}],
+        temperature=1.0,
+        top_p=1.0,
+        max_tokens=64,
+        seed=42,
+        prompt_token_ids=token_ids,
+    )
+
+    assert engine.calls[0][0] == {"prompt_token_ids": token_ids}
+    assert engine.calls[0][2] is False
+    assert engine.calls[0][3] is lora_request
+    assert response.request_output.prompt_token_ids == token_ids
+
+
+def test_native_adapter_rejects_vllm_prompt_id_mismatch():
+    engine = GenerateEngine(make_engine_output(prompt_token_ids=[10, 11]))
+    adapter = NativeVLLMAdapter(engine, FakeSamplingParams, model_name="pinned-model")
+
+    with pytest.raises(VLLMAdapterError, match="differ from the preflight-rendered input"):
+        adapter.create_chat_completion(
+            model="pinned-model",
+            messages=[{"role": "user", "content": "prompt"}],
+            temperature=1.0,
+            top_p=1.0,
+            max_tokens=64,
+            seed=42,
+            prompt_token_ids=[10, 11, 12],
+        )
 
 
 def test_native_chat_template_mutation_preserves_read_edit_next_turn_history():

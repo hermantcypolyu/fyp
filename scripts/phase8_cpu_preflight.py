@@ -20,6 +20,9 @@ from analysis.phase8_evaluation import (  # noqa: E402
     BASE_MODEL_NAME,
     BASE_MODEL_REVISION,
     PHASE7_MANIFEST_RELATIVE,
+    PHASE8_CONTEXT_POLICY_RELATIVE,
+    PHASE8_CONTEXT_POLICY_VERSION,
+    PHASE8_RUN_ID,
     Phase8ProtocolError,
     build_seed_schedule,
     build_train_validation_allowlist,
@@ -33,6 +36,38 @@ from analysis.sampling_seeds import assert_unique_seeds  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation.yaml"
 MANIFEST_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation_manifest.json"
+CONTEXT_POLICY_PATH = REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE
+
+
+def _context_policy_record() -> dict[str, Any]:
+    try:
+        policy = json.loads(CONTEXT_POLICY_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise Phase8ProtocolError(f"cannot read frozen Phase 8 context policy: {exc}") from exc
+    expected = {
+        "version": PHASE8_CONTEXT_POLICY_VERSION,
+        "renderer": {
+            "implementation": "vllm_0_6_1_parse_chat_messages_hf_template",
+            "generation_input": "preflight_token_ids_passed_to_llm_generate",
+        },
+        "max_model_len": 8192,
+        "reserved_completion_tokens": 1024,
+        "safety_margin_tokens": 64,
+        "observation_char_cap": 2000,
+        "minimum_char_cap": 200,
+        "recent_complete_tool_call_reply_pairs": 4,
+        "older_pair_compaction": "deterministic_structured_record_v1",
+        "tool_arguments": "never_truncate_json",
+        "private_evidence_mode": "0600_immutable_per_attempt",
+    }
+    if policy != expected:
+        raise Phase8ProtocolError("Phase 8 context-policy settings differ from the approved amendment")
+    return {
+        "version": PHASE8_CONTEXT_POLICY_VERSION,
+        "path": PHASE8_CONTEXT_POLICY_RELATIVE,
+        "sha256": sha256_file(CONTEXT_POLICY_PATH),
+        "settings": policy,
+    }
 
 
 def _git_output(*args: str) -> str:
@@ -87,8 +122,9 @@ def build_manifest() -> dict[str, Any]:
 
     task_hashes = _task_hashes(allowlist)
     return {
-        "manifest_kind": "phase8_train_only_validation",
-        "manifest_version": 1,
+        "manifest_kind": "phase8_train_only_validation_v3",
+        "manifest_version": 2,
+        "run_id": PHASE8_RUN_ID,
         "created_utc": "2026-12-19T13:31:50Z",
         "git_commit": _git_output("rev-parse", "HEAD"),
         "config": {
@@ -152,6 +188,7 @@ def build_manifest() -> dict[str, Any]:
             "rollouts_per_task": 8,
             "seed_plan_sha256": seed_plan_hash,
         },
+        "context_policy": _context_policy_record(),
         "arms": {
             "base_3b": {
                 "model": BASE_MODEL_NAME,
@@ -177,6 +214,12 @@ def build_manifest() -> dict[str, Any]:
 
 
 def verify_manifest(manifest: dict[str, Any]) -> None:
+    if (
+        manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
+        or manifest.get("manifest_version") != 2
+        or manifest.get("run_id") != PHASE8_RUN_ID
+    ):
+        raise Phase8ProtocolError("Phase 8 v3 requires a fresh v3 validation manifest; v2 evidence is not admissible")
     if manifest.get("task_split") != "train" or manifest.get("heldout_enabled") is not False:
         raise Phase8ProtocolError("validation manifest is not train-only")
     task_ids = manifest.get("task_ids")
@@ -201,6 +244,8 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
     config_record = manifest.get("config", {})
     if config_record.get("sha256") != sha256_file(REPO_ROOT / str(config_record.get("path", ""))):
         raise Phase8ProtocolError("Phase 8 config hash mismatch")
+    if manifest.get("context_policy") != _context_policy_record():
+        raise Phase8ProtocolError("Phase 8 structured context policy identity/hash mismatch")
     artifacts = verify_phase7_artifacts(REPO_ROOT)
     if manifest.get("adapter", {}).get("sha256") != artifacts["checkpoint_sha256"]:
         raise Phase8ProtocolError("Phase 8 adapter hash mismatch")

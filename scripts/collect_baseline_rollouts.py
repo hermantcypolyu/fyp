@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -72,6 +73,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from analysis.context_budget import (  # noqa: E402
+    PHASE8_STRUCTURED_CONTEXT_VERSION,
     STATUS_EXCEEDED,
     STATUS_OK,
     STATUS_TOKENIZER_UNAVAILABLE,
@@ -385,6 +387,30 @@ class BaselineConfig:
         return int(self._get("context.keep_recent_tool_messages"))
 
     @property
+    def context_policy_version(self) -> str | None:
+        if "context.policy_version" not in _flatten_keys(self.raw):
+            return None
+        return str(self._get("context.policy_version"))
+
+    @property
+    def context_policy_sha256(self) -> str | None:
+        if "context.policy_sha256" not in _flatten_keys(self.raw):
+            return None
+        return str(self._get("context.policy_sha256"))
+
+    @property
+    def min_char_cap(self) -> int:
+        if "context.min_char_cap" not in _flatten_keys(self.raw):
+            return 200
+        return int(self._get("context.min_char_cap"))
+
+    @property
+    def keep_recent_tool_pairs(self) -> int:
+        if "context.keep_recent_tool_pairs" not in _flatten_keys(self.raw):
+            return self.keep_recent_tool_messages
+        return int(self._get("context.keep_recent_tool_pairs"))
+
+    @property
     def min_valid_rollouts(self) -> int:
         return int(self._get("run.min_valid_rollouts"))
 
@@ -662,6 +688,31 @@ def _assistant_tool_call_message(
     return message, emitted
 
 
+def _workspace_state_sha256(root: Path) -> str:
+    """Hash the visible sandbox workspace deterministically without following symlinks."""
+    root = Path(root)
+    if not root.is_dir():
+        raise CollectorError(f"workspace-state digest root is missing: {root}")
+    digest = hashlib.sha256()
+    entries = sorted(root.rglob("*"), key=lambda path: path.relative_to(root).as_posix())
+    for path in entries:
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        digest.update(relative + b"\0")
+        if path.is_symlink():
+            digest.update(b"L\0")
+            digest.update(os.readlink(path).encode("utf-8", errors="surrogateescape"))
+        elif path.is_dir():
+            digest.update(b"D\0")
+        elif path.is_file():
+            digest.update(b"F\0")
+            with path.open("rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+        else:
+            raise CollectorError(f"unsupported workspace entry in state digest: {path}")
+    return digest.hexdigest()
+
+
 # ------------------------------------------------------------------- one rollout
 
 
@@ -708,6 +759,7 @@ class RolloutOutcome:
     context_budget: dict[str, Any] | None = None
     compaction_events: int = 0
     training_turns: list[dict[str, Any]] = field(default_factory=list)
+    private_context_evidence: dict[str, Any] = field(default_factory=dict)
 
     @property
     def reward_eligible(self) -> bool:
@@ -1057,6 +1109,8 @@ def run_one_rollout(
     result = None
     private_tool_log: list[dict[str, Any]] = []
     private_training_turns: list[dict[str, Any]] = []
+    prompt_observations: list[dict[str, Any]] = []
+    compaction_records: list[dict[str, Any]] = []
     capture_training_trace = cfg.capture_training_trace
     compaction_events = 0
     compaction_attempts = 0
@@ -1068,10 +1122,22 @@ def run_one_rollout(
     compaction_policy = CompactionPolicy(
         observation_char_cap=cfg.observation_char_cap,
         keep_recent_tool_messages=cfg.keep_recent_tool_messages,
+        min_char_cap=cfg.min_char_cap,
+        structured_tool_history=cfg.context_policy_version is not None,
+        keep_recent_tool_pairs=cfg.keep_recent_tool_pairs,
     )
+    if cfg.context_policy_version is not None and (
+        cfg.context_policy_version != PHASE8_STRUCTURED_CONTEXT_VERSION or cfg.context_policy_sha256 is None
+    ):
+        infra = infrastructure_failure(
+            error_type="tokenizer_unavailable",
+            stage="preflight",
+            message="unsupported or unbound structured context policy",
+        )
+        stopped_on = "infrastructure_error"
 
     try:
-        while True:
+        while infra is None:
             if turns_used >= max_turns:
                 stopped_on = "max_turns"
                 break
@@ -1087,6 +1153,14 @@ def run_one_rollout(
             # then looked like model failures. Measuring first turns that into a decision
             # this harness makes and records, instead of an error it discovers.
             probe = preflight(messages, tokenizer, budget)
+            prompt_observations.append(
+                {
+                    "turn_index": turns_used,
+                    "phase": "before_compaction",
+                    "prompt_sha256": probe.prompt_sha256,
+                    "prompt_tokens": probe.prompt_tokens,
+                }
+            )
             if turns_used == 0:
                 first_probe = probe
 
@@ -1121,7 +1195,24 @@ def run_one_rollout(
                 # well above the limit - which is exactly how one Phase 6J rollout was
                 # declared infrastructure-invalid while the message claimed the request
                 # "needs 8154 tokens" that nothing had tried to reduce.
-                compaction = compact_messages(messages, policy=compaction_policy, tokenizer=tokenizer, budget=budget)
+                compaction = compact_messages(
+                    messages,
+                    policy=compaction_policy,
+                    tokenizer=tokenizer,
+                    budget=budget,
+                    tool_evidence=private_tool_log,
+                )
+                compaction_records.extend(compaction.structured_records)
+                prompt_observations.append(
+                    {
+                        "turn_index": turns_used,
+                        "phase": "after_compaction",
+                        "original_prompt_sha256": compaction.original_prompt_sha256,
+                        "compacted_prompt_sha256": compaction.compacted_prompt_sha256,
+                        "prompt_tokens": compaction.prompt_tokens,
+                        "within_budget": compaction.within_budget,
+                    }
+                )
                 if compaction.compacted:
                     messages = compaction.messages
                     compaction_events += 1
@@ -1146,6 +1237,24 @@ def run_one_rollout(
                     break
 
             turns_used += 1
+            if cfg.native_vllm:
+                if probe.prompt_token_ids is None:
+                    infra = infrastructure_failure(
+                        error_type="tokenizer_unavailable",
+                        stage="preflight",
+                        message="preflight did not produce the token IDs required for exact vLLM input",
+                        probe=probe,
+                    )
+                    stopped_on = "infrastructure_error"
+                    break
+                prompt_observations.append(
+                    {
+                        "turn_index": turns_used - 1,
+                        "phase": "generation_input",
+                        "prompt_sha256": probe.prompt_sha256,
+                        "prompt_tokens": probe.prompt_tokens,
+                    }
+                )
             try:
                 request_kwargs = {
                     "model": cfg.served_model_name,
@@ -1165,6 +1274,7 @@ def run_one_rollout(
                 if capture_training_trace:
                     request_kwargs["logprobs"] = True
                 if cfg.native_vllm:
+                    request_kwargs["prompt_token_ids"] = list(probe.prompt_token_ids)
                     response = client.create_chat_completion(**request_kwargs)
                 else:
                     response = client.chat.completions.create(**request_kwargs)
@@ -1249,7 +1359,16 @@ def run_one_rollout(
             for i, (name, args) in enumerate(calls):
                 observed = session.tool(name, args)
                 private_tool_log.append(
-                    {"turn": turns_used, "tool": name, "arguments": args, "output": observed["output"]}
+                    {
+                        "sequence": len(private_tool_log),
+                        "turn": turns_used,
+                        "call_id": emitted[i],
+                        "tool": name,
+                        "status": "ok" if observed.get("ok") is True else "error",
+                        "arguments": args,
+                        "output": observed["output"],
+                        "workspace_state_sha256": _workspace_state_sha256(session.sandbox.repo_dir),
+                    }
                 )
                 messages.append(
                     {
@@ -1362,6 +1481,13 @@ def run_one_rollout(
         context_budget=row["context_budget"],
         compaction_events=compaction_events,
         training_turns=private_training_turns,
+        private_context_evidence={
+            "context_policy_version": cfg.context_policy_version or "legacy_flattened_context",
+            "context_policy_sha256": cfg.context_policy_sha256,
+            "prompt_observations": prompt_observations,
+            "structured_records": compaction_records,
+            "tool_evidence": private_tool_log,
+        },
     )
 
 

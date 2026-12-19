@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -26,13 +27,24 @@ from analysis.phase8_evaluation import (  # noqa: E402
     BASE_MODEL_NAME,
     BASE_MODEL_REVISION,
     CHECKPOINT_RELATIVE,
+    PHASE8_CONTEXT_POLICY_RELATIVE,
+    PHASE8_CONTEXT_POLICY_VERSION,
+    PHASE8_RUN_ID,
     deny_heldout,
     paired_task_analysis,
     sha256_file,
     sha256_tree,
     verify_phase7_artifacts,
 )
-from analysis.trace import SCHEMA_VERSION, TraceError, read_jsonl, validate_row, write_jsonl  # noqa: E402
+from analysis.trace import (  # noqa: E402
+    PRIVATE_MODE,
+    SCHEMA_VERSION,
+    TraceError,
+    read_jsonl,
+    secure_write_private_log_immutable,
+    validate_row,
+    write_jsonl,
+)
 from scripts.collect_baseline_rollouts import (  # noqa: E402
     BaselineConfig,
     RolloutOutcome,
@@ -50,8 +62,7 @@ from training.vllm_adapter import NativeVLLMAdapter, VLLMAdapterError, verify_lo
 log = logging.getLogger("phase8.evaluate")
 BASELINE_CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "baseline_phase6.yaml"
 VLLM_VERSION = "0.6.1.post2"
-RUN_ID = "phase8_train_validation_3b_paired_v1"
-RUN_ID_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*\Z")
+RUN_ID = PHASE8_RUN_ID
 CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
 CHECKPOINT_ID_LORA = "phase7-one-step-lora"
 
@@ -61,10 +72,8 @@ class Phase8ExecutionError(RuntimeError):
 
 
 def validate_run_id(run_id: str) -> str:
-    if not isinstance(run_id, str) or len(run_id) > 64 or RUN_ID_PATTERN.fullmatch(run_id) is None:
-        raise Phase8ExecutionError(
-            "run ID must be 1-64 lowercase letters/digits, start with a letter, and use only underscore separators"
-        )
+    if run_id != PHASE8_RUN_ID:
+        raise Phase8ExecutionError(f"Phase 8 structured-context evaluation requires fresh run ID {PHASE8_RUN_ID!r}")
     return run_id
 
 
@@ -84,6 +93,7 @@ def _build_run_identity(
     manifest_sha: str,
     checkpoint_sha: str,
     provenance: dict[str, Any],
+    context_policy_sha256: str,
 ) -> tuple[dict[str, str], str]:
     run_id = validate_run_id(run_id)
     source_sha = provenance.get("source_sha256", {}).get("scripts/evaluate_phase8.py")
@@ -96,11 +106,14 @@ def _build_run_identity(
         "validation_manifest_sha256": manifest_sha,
         "base_model_revision": BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": checkpoint_sha,
+        "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha256,
     }
     if (
         re.fullmatch(r"[0-9a-f]{40}", identity["evaluator_git_commit"]) is None
         or re.fullmatch(r"[0-9a-f]{64}", manifest_sha) is None
         or re.fullmatch(r"[0-9a-f]{64}", checkpoint_sha) is None
+        or re.fullmatch(r"[0-9a-f]{64}", context_policy_sha256) is None
     ):
         raise Phase8ExecutionError("run identity contains malformed Git or artifact hashes")
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -161,6 +174,7 @@ def _execution_provenance() -> dict[str, Any]:
         "envs/coding_env/verifier.py",
         "rewards/compose.py",
         "configs/eval/baseline_phase6.yaml",
+        PHASE8_CONTEXT_POLICY_RELATIVE,
     )
     return {
         "git_commit": result.stdout.strip(),
@@ -184,13 +198,13 @@ def _install_heldout_path_denial() -> None:
 
 
 def _is_denied_heldout_path(path_value: str | bytes | os.PathLike[str]) -> bool:
-    heldout = (REPO_ROOT / "benchmark" / "tasks" / "heldout").as_posix()
+    heldout = Path(os.path.abspath(REPO_ROOT / "benchmark" / "tasks" / "heldout"))
     value = os.fsdecode(os.fspath(path_value))
     path = Path(value)
     if not path.is_absolute():
         path = REPO_ROOT / path
-    normalized = path.as_posix()
-    return normalized == heldout or normalized.startswith(heldout + "/")
+    normalized = Path(os.path.abspath(os.path.normpath(path)))
+    return normalized == heldout or heldout in normalized.parents
 
 
 def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -221,8 +235,8 @@ def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
     verify_manifest(manifest)
     heldout_seal_ok()
     _git_status_clean()
-    if manifest.get("git_commit") != "6093454e261b88c0738f02a0bb3aeab1cbc0988b":
-        raise Phase8ExecutionError("Phase 8 manifest's recorded creation commit is unexpected")
+    if not isinstance(manifest.get("git_commit"), str) or re.fullmatch(r"[0-9a-f]{40}", manifest["git_commit"]) is None:
+        raise Phase8ExecutionError("Phase 8 v3 manifest has malformed creation Git provenance")
     if sha256_file(CONFIG_PATH) != manifest["config"]["sha256"]:
         raise Phase8ExecutionError("Phase 8 config changed after manifest freeze")
     if manifest["task_split"] != "train" or manifest["heldout_enabled"] is not False:
@@ -255,6 +269,17 @@ def torch_available() -> bool:
 def _load_tokenizer_and_config(manifest: dict[str, Any], run_id: str) -> tuple[Any, BaselineConfig]:
     from analysis.context_budget import TokenizerUnavailableError, load_tokenizer
 
+    policy_record = manifest.get("context_policy")
+    if (
+        not isinstance(policy_record, dict)
+        or policy_record.get("version") != PHASE8_CONTEXT_POLICY_VERSION
+        or policy_record.get("path") != PHASE8_CONTEXT_POLICY_RELATIVE
+        or policy_record.get("sha256") != sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE)
+    ):
+        raise Phase8ExecutionError("Phase 8 v3 structured context-policy identity/hash mismatch")
+    policy = policy_record.get("settings")
+    if not isinstance(policy, dict):
+        raise Phase8ExecutionError("Phase 8 v3 context-policy settings are missing")
     raw = yaml.safe_load(BASELINE_CONFIG_PATH.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise Phase8ExecutionError("baseline prompt config is not a mapping")
@@ -282,6 +307,16 @@ def _load_tokenizer_and_config(manifest: dict[str, Any], run_id: str) -> tuple[A
     raw["context"]["tokenizer_path"] = manifest["base_model"]["local_path"]
     raw["context"]["max_model_len"] = 8192
     raw["context"]["reserved_completion_tokens"] = raw["sampling"]["max_tokens_per_turn"]
+    raw["context"].update(
+        {
+            "safety_margin_tokens": policy["safety_margin_tokens"],
+            "observation_char_cap": policy["observation_char_cap"],
+            "min_char_cap": policy["minimum_char_cap"],
+            "keep_recent_tool_pairs": policy["recent_complete_tool_call_reply_pairs"],
+            "policy_version": policy_record["version"],
+            "policy_sha256": policy_record["sha256"],
+        }
+    )
     raw["episode"]["transport"] = "direct"
     raw["episode"]["timeout_s_per_rollout"] = 900
     raw["tasks"]["split"] = "train"
@@ -314,6 +349,12 @@ def _load_tokenizer_and_config(manifest: dict[str, Any], run_id: str) -> tuple[A
         or cfg.transport != "direct"
         or cfg.prompt_version != "baseline_phase6_v1"
         or cfg.tools_version != "coding_env_tools_v3"
+        or cfg.safety_margin_tokens != 64
+        or cfg.observation_char_cap != 2000
+        or cfg.min_char_cap != 200
+        or cfg.keep_recent_tool_pairs != 4
+        or cfg.context_policy_version != PHASE8_CONTEXT_POLICY_VERSION
+        or cfg.context_policy_sha256 != policy_record["sha256"]
     ):
         raise Phase8ExecutionError("runtime config is not frozen BF16 inference-only")
     try:
@@ -393,10 +434,39 @@ def _pair_key(task_id: str, rollout_index: int) -> str:
     return f"{task_id}__r{rollout_index:02d}"
 
 
+def _write_private_context_evidence(
+    run_dir: Path,
+    run_id: str,
+    manifest_sha: str,
+    context_policy_sha256: str,
+    arm: str,
+    task_id: str,
+    index: int,
+    seed: int,
+    outcome: RolloutOutcome,
+) -> tuple[str, str]:
+    relative = Path("private_context") / _pair_key(task_id, index) / f"{arm}.json"
+    path = run_dir / relative
+    record = {
+        "run_id": run_id,
+        "validation_manifest_sha256": manifest_sha,
+        "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha256,
+        "task_id": task_id,
+        "rollout_index": index,
+        "sampling_seed": seed,
+        "arm": arm,
+        "evidence": outcome.private_context_evidence,
+    }
+    secure_write_private_log_immutable(path, record)
+    return relative.as_posix(), sha256_file(path)
+
+
 def _load_complete_pairs(
     run_dir: Path,
     run_id: str,
     manifest_sha: str,
+    context_policy_sha256: str | None = None,
     *,
     resume: bool,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
@@ -415,7 +485,17 @@ def _load_complete_pairs(
 
     provenance = _execution_provenance()
     checkpoint_sha = verify_phase7_artifacts(REPO_ROOT)["checkpoint_sha256"]
-    identity, identity_sha = _build_run_identity(run_id, manifest_sha, checkpoint_sha, provenance)
+    if context_policy_sha256 is None:
+        context_policy_sha256 = sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE)
+    if sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE) != context_policy_sha256:
+        raise Phase8ExecutionError("active Phase 8 context policy changed after manifest freeze")
+    identity, identity_sha = _build_run_identity(
+        run_id,
+        manifest_sha,
+        checkpoint_sha,
+        provenance,
+        context_policy_sha256,
+    )
     meta_path = run_dir / "run_manifest.json"
     if resume:
         if not meta_path.is_file() or meta_path.is_symlink():
@@ -442,6 +522,8 @@ def _load_complete_pairs(
             or saved.get("adapter_sha256") != checkpoint_sha
             or saved.get("arms") != ["base_3b", "phase7_lora_3b"]
             or saved.get("inference_only") is not True
+            or saved.get("context_policy_version") != PHASE8_CONTEXT_POLICY_VERSION
+            or saved.get("context_policy_sha256") != context_policy_sha256
         ):
             raise Phase8ExecutionError("existing run metadata does not match the frozen arm/checkpoint identity")
         if saved.get("run_identity") != identity or saved.get("run_identity_sha256") != identity_sha:
@@ -462,6 +544,8 @@ def _load_complete_pairs(
                 "base_revision": BASE_MODEL_REVISION,
                 "adapter_checkpoint_id": CHECKPOINT_ID_LORA,
                 "adapter_sha256": checkpoint_sha,
+                "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+                "context_policy_sha256": context_policy_sha256,
                 "arms": ["base_3b", "phase7_lora_3b"],
                 "inference_only": True,
                 "evaluator_git_commit": provenance["git_commit"],
@@ -487,6 +571,8 @@ def _load_complete_pairs(
             or key in existing
             or payload.get("run_id") != run_id
             or payload.get("validation_manifest_sha256") != manifest_sha
+            or payload.get("context_policy_version") != PHASE8_CONTEXT_POLICY_VERSION
+            or payload.get("context_policy_sha256") != context_policy_sha256
         ):
             raise Phase8ExecutionError(f"duplicate or mismatched pair artifact: {path}")
         if payload.get("status") != "complete":
@@ -511,6 +597,11 @@ def _load_complete_pairs(
             record = json.loads(path.read_text(encoding="utf-8"))
             if record.get("run_id") != run_id or record.get("validation_manifest_sha256") != manifest_sha:
                 raise Phase8ExecutionError(f"attempt artifact run identity/manifest mismatch: {path}")
+            if (
+                record.get("context_policy_version") != PHASE8_CONTEXT_POLICY_VERSION
+                or record.get("context_policy_sha256") != context_policy_sha256
+            ):
+                raise Phase8ExecutionError(f"attempt artifact uses different context-policy provenance: {path}")
             arm = record.get("arm")
             if arm not in {"base_3b", "phase7_lora_3b"}:
                 raise Phase8ExecutionError(f"invalid arm in attempt artifact: {path}")
@@ -521,6 +612,36 @@ def _load_complete_pairs(
             key = _pair_key(task_id, index)
             if path != attempts_dir / key / f"{arm}.json":
                 raise Phase8ExecutionError(f"attempt artifact path disagrees with its identity: {path}")
+            private_relative = record.get("private_context_path")
+            private_sha = record.get("private_context_sha256")
+            expected_private = Path("private_context") / key / f"{arm}.json"
+            private_path = run_dir / expected_private
+            if (
+                private_relative != expected_private.as_posix()
+                or not isinstance(private_sha, str)
+                or not private_path.is_file()
+                or private_path.is_symlink()
+                or stat.S_IMODE(private_path.stat().st_mode) != PRIVATE_MODE
+                or sha256_file(private_path) != private_sha
+            ):
+                raise Phase8ExecutionError(
+                    f"attempt private context evidence is missing, mutable, or mismatched: {path}"
+                )
+            private_record = json.loads(private_path.read_text(encoding="utf-8"))
+            if (
+                private_record.get("run_id") != run_id
+                or private_record.get("validation_manifest_sha256") != manifest_sha
+                or private_record.get("context_policy_version") != PHASE8_CONTEXT_POLICY_VERSION
+                or private_record.get("context_policy_sha256") != context_policy_sha256
+                or private_record.get("task_id") != task_id
+                or private_record.get("rollout_index") != index
+                or private_record.get("sampling_seed") != record.get("sampling_seed")
+                or private_record.get("arm") != arm
+                or not isinstance(private_record.get("evidence"), dict)
+            ):
+                raise Phase8ExecutionError(f"private context evidence identity mismatch: {path}")
+            if not isinstance(record.get("prompt_observations"), list):
+                raise Phase8ExecutionError(f"attempt is missing prompt hashes: {path}")
             arm_attempts = attempts.setdefault(key, {})
             if arm in arm_attempts:
                 raise Phase8ExecutionError(f"duplicate immutable attempt for {key}/{arm}")
@@ -561,6 +682,11 @@ def _write_attempt(
     index: int,
     seed: int,
     row: dict[str, Any],
+    *,
+    context_policy_sha256: str,
+    private_context_path: str,
+    private_context_sha256: str,
+    prompt_observations: list[dict[str, Any]],
 ) -> Path:
     attempts_dir = run_dir / "attempts"
     path = attempts_dir / _pair_key(task_id, index) / f"{arm}.json"
@@ -576,6 +702,11 @@ def _write_attempt(
         "arm": arm,
         "status": "complete",
         "validation_manifest_sha256": manifest_sha,
+        "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha256,
+        "private_context_path": private_context_path,
+        "private_context_sha256": private_context_sha256,
+        "prompt_observations": prompt_observations,
         "trace_row": row,
     }
     with tmp.open("x", encoding="utf-8") as handle:
@@ -622,6 +753,10 @@ def _persist_failure(
     task_id: str,
     index: int,
     seed: int,
+    *,
+    context_policy_sha256: str,
+    private_context_path: str,
+    private_context_sha256: str,
 ) -> None:
     failure_path = run_dir / "infrastructure_failures.jsonl"
     failure_path.parent.mkdir(parents=True, exist_ok=True)
@@ -631,6 +766,10 @@ def _persist_failure(
         "rollout_index": index,
         "sampling_seed": seed,
         "arm": arm,
+        "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha256,
+        "private_context_path": private_context_path,
+        "private_context_sha256": private_context_sha256,
         "status": (
             "infrastructure_invalid" if outcome.infrastructure_failure is not None else "unscorable_execution_error"
         ),
@@ -691,9 +830,34 @@ def run_evaluation(
     run_id: str = RUN_ID,
 ) -> dict[str, Any]:
     run_id = validate_run_id(run_id)
+    if (
+        manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
+        or manifest.get("manifest_version") != 2
+        or manifest.get("run_id") != run_id
+    ):
+        raise Phase8ExecutionError("Phase 8 v3 refuses v2 or unversioned validation evidence")
+    context_policy = manifest.get("context_policy")
+    if (
+        not isinstance(context_policy, dict)
+        or context_policy.get("version") != PHASE8_CONTEXT_POLICY_VERSION
+        or context_policy.get("path") != PHASE8_CONTEXT_POLICY_RELATIVE
+    ):
+        raise Phase8ExecutionError("Phase 8 v3 context-policy provenance is missing or incompatible")
+    context_policy_sha256 = context_policy.get("sha256")
+    if (
+        not isinstance(context_policy_sha256, str)
+        or sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE) != context_policy_sha256
+    ):
+        raise Phase8ExecutionError("Phase 8 v3 context-policy hash does not match the frozen policy file")
     manifest_sha = sha256_file(MANIFEST_PATH)
     run_dir = output_root_for_run_id(run_id)
-    pairs, attempts = _load_complete_pairs(run_dir, run_id, manifest_sha, resume=resume)
+    pairs, attempts = _load_complete_pairs(
+        run_dir,
+        run_id,
+        manifest_sha,
+        context_policy_sha256,
+        resume=resume,
+    )
 
     schedule = manifest["seed_schedule"]
     if pair_limit is not None and (pair_limit < 1 or pair_limit > len(schedule)):
@@ -757,6 +921,8 @@ def run_evaluation(
                 "rollout_index": base_record["rollout_index"],
                 "sampling_seed": base_record["sampling_seed"],
                 "validation_manifest_sha256": manifest_sha,
+                "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+                "context_policy_sha256": context_policy_sha256,
                 "status": "complete",
                 "base_3b": base_record["trace_row"],
                 "phase7_lora_3b": lora_record["trace_row"],
@@ -810,16 +976,84 @@ def run_evaluation(
                 checkpoint_id=CHECKPOINT_ID_BASE if arm == "base_3b" else CHECKPOINT_ID_LORA,
             )
             if outcome.infrastructure_failure is not None or outcome.row.get("termination_reason") == "error":
-                _persist_failure(run_dir, run_id, arm, outcome, task_id, index, seed)
+                private_path, private_sha = _write_private_context_evidence(
+                    run_dir,
+                    run_id,
+                    manifest_sha,
+                    context_policy_sha256,
+                    arm,
+                    task_id,
+                    index,
+                    seed,
+                    outcome,
+                )
+                _persist_failure(
+                    run_dir,
+                    run_id,
+                    arm,
+                    outcome,
+                    task_id,
+                    index,
+                    seed,
+                    context_policy_sha256=context_policy_sha256,
+                    private_context_path=private_path,
+                    private_context_sha256=private_sha,
+                )
                 raise Phase8ExecutionError(
                     f"invalid rollout; evidence saved; stop without retry: {arm}/{task_id}/{index}"
                 )
             try:
                 _check_row_identity(outcome.row, run_id, arm, task_id, index, seed)
             except Phase8ExecutionError:
-                _persist_failure(run_dir, run_id, arm, outcome, task_id, index, seed)
+                private_path, private_sha = _write_private_context_evidence(
+                    run_dir,
+                    run_id,
+                    manifest_sha,
+                    context_policy_sha256,
+                    arm,
+                    task_id,
+                    index,
+                    seed,
+                    outcome,
+                )
+                _persist_failure(
+                    run_dir,
+                    run_id,
+                    arm,
+                    outcome,
+                    task_id,
+                    index,
+                    seed,
+                    context_policy_sha256=context_policy_sha256,
+                    private_context_path=private_path,
+                    private_context_sha256=private_sha,
+                )
                 raise
-            record_path = _write_attempt(run_dir, run_id, manifest_sha, arm, task_id, index, seed, outcome.row)
+            private_path, private_sha = _write_private_context_evidence(
+                run_dir,
+                run_id,
+                manifest_sha,
+                context_policy_sha256,
+                arm,
+                task_id,
+                index,
+                seed,
+                outcome,
+            )
+            record_path = _write_attempt(
+                run_dir,
+                run_id,
+                manifest_sha,
+                arm,
+                task_id,
+                index,
+                seed,
+                outcome.row,
+                context_policy_sha256=context_policy_sha256,
+                private_context_path=private_path,
+                private_context_sha256=private_sha,
+                prompt_observations=outcome.private_context_evidence.get("prompt_observations", []),
+            )
             pair_attempts[arm] = {
                 "task_id": task_id,
                 "rollout_index": index,
@@ -827,6 +1061,8 @@ def run_evaluation(
                 "arm": arm,
                 "status": "complete",
                 "validation_manifest_sha256": manifest_sha,
+                "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+                "context_policy_sha256": context_policy_sha256,
                 "trace_row": outcome.row,
                 "path": str(record_path),
             }
@@ -838,6 +1074,8 @@ def run_evaluation(
             "rollout_index": index,
             "sampling_seed": seed,
             "validation_manifest_sha256": manifest_sha,
+            "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+            "context_policy_sha256": context_policy_sha256,
             "status": "complete",
             "base_3b": pair_attempts["base_3b"]["trace_row"],
             "phase7_lora_3b": pair_attempts["phase7_lora_3b"]["trace_row"],
@@ -855,6 +1093,8 @@ def run_evaluation(
     summary = {
         "run_id": run_id,
         "validation_manifest_sha256": manifest_sha,
+        "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha256,
         "planned_pair_count": len(target_schedule),
         "completed_pair_count": len(complete_pairs),
         "arm_rows": {

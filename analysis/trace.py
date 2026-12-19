@@ -50,6 +50,7 @@ __all__ = [
     "read_jsonl",
     "read_private_jsonl",
     "secure_write_private_log",
+    "secure_write_private_log_immutable",
     "validate_row",
     "write_jsonl",
     "write_private_jsonl",
@@ -596,4 +597,23 @@ def secure_write_private_log(path: Path, records: Iterable[dict[str, Any]], *, a
             f"private log {path} has mode {actual:04o}, expected {PRIVATE_MODE:04o}; "
             "refusing to leave a readable private log on disk"
         )
+    return path
+
+
+def secure_write_private_log_immutable(path: Path, record: dict[str, Any]) -> Path:
+    """Create one owner-only private record without permitting overwrite or append."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+    try:
+        os.fchmod(fd, PRIVATE_MODE)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n", closefd=False) as handle:
+            handle.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        actual = stat.S_IMODE(os.fstat(fd).st_mode)
+    finally:
+        os.close(fd)
+    if actual != PRIVATE_MODE:
+        raise TraceError(f"private immutable log {path} has mode {actual:04o}, expected 0600")
     return path

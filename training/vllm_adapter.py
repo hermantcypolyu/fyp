@@ -76,6 +76,7 @@ class NativeVLLMAdapter:
         seed: int,
         logprobs: bool = False,
         timeout: float | None = None,
+        prompt_token_ids: list[int] | tuple[int, ...] | None = None,
     ) -> NativeVLLMResponse:
         if model != self._model_name:
             raise VLLMAdapterError(f"request model {model!r} does not match pinned model {self._model_name!r}")
@@ -99,8 +100,20 @@ class NativeVLLMAdapter:
             chat_kwargs = {"sampling_params": sampling_params, "use_tqdm": False}
             if self._lora_request is not None:
                 chat_kwargs["lora_request"] = self._lora_request
-            outputs = self._engine.chat(deepcopy(messages), **chat_kwargs)
+            if prompt_token_ids is None:
+                outputs = self._engine.chat(deepcopy(messages), **chat_kwargs)
+            else:
+                if not prompt_token_ids or any(
+                    isinstance(token_id, bool) or not isinstance(token_id, int) for token_id in prompt_token_ids
+                ):
+                    raise VLLMAdapterError("pre-rendered prompt token IDs are malformed")
+                outputs = self._engine.generate(
+                    {"prompt_token_ids": list(prompt_token_ids)},
+                    **chat_kwargs,
+                )
         except Exception as exc:
+            if isinstance(exc, VLLMAdapterError):
+                raise
             raise VLLMAdapterError(f"native vLLM generation failed: {exc}", model_executed=True) from exc
         if timeout is not None and time.monotonic() - started > timeout:
             raise VLLMAdapterError(
@@ -122,6 +135,11 @@ class NativeVLLMAdapter:
             raise VLLMAdapterError("native vLLM CompletionOutput.text must be a string", model_executed=True)
 
         prompt_ids = getattr(request_output, "prompt_token_ids", None)
+        if prompt_token_ids is not None and list(prompt_ids or []) != list(prompt_token_ids):
+            raise VLLMAdapterError(
+                "vLLM returned prompt token IDs that differ from the preflight-rendered input",
+                model_executed=True,
+            )
         generation_ids = getattr(completions[0], "token_ids", None)
         usage = None
         if isinstance(prompt_ids, (list, tuple)) and isinstance(generation_ids, (list, tuple)):

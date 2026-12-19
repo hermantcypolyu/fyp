@@ -25,6 +25,10 @@ adapter:
 prompt:
   version: baseline_phase6_v1
 
+context_policy:
+  version: phase8_structured_context_v1
+  path: configs/eval/phase8_context_policy.json
+
 tools:
   version: coding_env_tools_v3
   source: envs/coding_env/tools.py

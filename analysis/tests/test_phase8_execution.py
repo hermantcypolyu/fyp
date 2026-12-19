@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import stat
 import sys
 import time
 from pathlib import Path
@@ -91,8 +93,12 @@ def _trace_row(task_id: str, arm: str, index: int, seed: int, run_id: str = eval
 
 
 def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
-    run_id = "phase8_resume_test"
+    run_id = evaluator.RUN_ID
     monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path / "repo")
+    context_policy_path = evaluator.REPO_ROOT / evaluator.PHASE8_CONTEXT_POLICY_RELATIVE
+    context_policy_path.parent.mkdir(parents=True)
+    context_policy_path.write_text('{"version":"phase8_structured_context_v1"}\n', encoding="utf-8")
+    context_policy_sha = hashlib.sha256(context_policy_path.read_bytes()).hexdigest()
     run_dir = evaluator.output_root_for_run_id(run_id)
     pair_dir = run_dir / "pairs"
     attempt_dir = run_dir / "attempts" / "task-a__r00"
@@ -122,11 +128,27 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
         "rollout_index": 0,
         "sampling_seed": 123,
         "validation_manifest_sha256": manifest_sha,
+        "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha,
         "status": pair_status,
         **arms,
     }
     (pair_dir / "task-a__r00.json").write_text(json.dumps(pair), encoding="utf-8")
     for arm, row in arms.items():
+        private_relative = Path("private_context") / "task-a__r00" / f"{arm}.json"
+        private_record = {
+            "run_id": run_id,
+            "validation_manifest_sha256": manifest_sha,
+            "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+            "context_policy_sha256": context_policy_sha,
+            "task_id": "task-a",
+            "rollout_index": 0,
+            "sampling_seed": 123,
+            "arm": arm,
+            "evidence": {"tool_evidence": [], "prompt_observations": []},
+        }
+        private_path = run_dir / private_relative
+        evaluator.secure_write_private_log_immutable(private_path, private_record)
         record = {
             "run_id": run_id,
             "task_id": "task-a",
@@ -135,12 +157,23 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
             "arm": arm,
             "status": "complete",
             "validation_manifest_sha256": manifest_sha,
+            "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+            "context_policy_sha256": context_policy_sha,
+            "private_context_path": private_relative.as_posix(),
+            "private_context_sha256": evaluator.sha256_file(private_path),
+            "prompt_observations": [],
             "trace_row": row,
         }
         (attempt_dir / f"{arm}.json").write_text(json.dumps(record), encoding="utf-8")
         trace_path = run_dir / arm / "rollouts.jsonl"
         write_jsonl([row], trace_path)
-    identity, identity_sha = evaluator._build_run_identity(run_id, manifest_sha, checkpoint_sha, provenance)
+    identity, identity_sha = evaluator._build_run_identity(
+        run_id,
+        manifest_sha,
+        checkpoint_sha,
+        provenance,
+        context_policy_sha,
+    )
     metadata = {
         "run_id": run_id,
         "run_identity": identity,
@@ -150,6 +183,8 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
         "base_revision": evaluator.BASE_MODEL_REVISION,
         "adapter_checkpoint_id": evaluator.CHECKPOINT_ID_LORA,
         "adapter_sha256": checkpoint_sha,
+        "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha,
         "arms": ["base_3b", "phase7_lora_3b"],
         "inference_only": True,
         "evaluator_git_commit": provenance["git_commit"],
@@ -195,19 +230,19 @@ def test_dual_arm_routing_shares_sampling_and_uses_inference_mode():
 
 def test_run_id_validation_and_output_path_are_strict():
     assert evaluator.validate_run_id(evaluator.RUN_ID) == evaluator.RUN_ID
-    assert evaluator.output_root_for_run_id("phase8_validation_20261219") == (
-        evaluator.REPO_ROOT / "results/raw/phase8_validation_20261219"
+    assert evaluator.output_root_for_run_id(evaluator.RUN_ID) == (
+        evaluator.REPO_ROOT / f"results/raw/{evaluator.RUN_ID}"
     )
-    for bad_run_id in ("", "../escape", "Uppercase", "run-id", "run.id", "a/b", "a" * 65):
+    for bad_run_id in ("", "../escape", "Uppercase", "run-id", "a/b", "phase8_train_validation_3b_paired_v2"):
         with pytest.raises(evaluator.Phase8ExecutionError, match="run ID"):
             evaluator.validate_run_id(bad_run_id)
 
 
-def test_run_id_cli_defaults_to_legacy_name_and_rejects_unsafe_values(monkeypatch):
+def test_run_id_cli_defaults_to_fresh_v3_name_and_rejects_v2(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py"])
     assert evaluator.parse_args().run_id == evaluator.RUN_ID
 
-    monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py", "--run-id", "../legacy"])
+    monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py", "--run-id", "phase8_train_validation_3b_paired_v2"])
     with pytest.raises(SystemExit):
         evaluator.parse_args()
 
@@ -217,51 +252,67 @@ def test_run_identity_digest_binds_each_provenance_component():
         "git_commit": "a" * 40,
         "source_sha256": {"scripts/evaluate_phase8.py": "b" * 64},
     }
-    identity, digest = evaluator._build_run_identity("phase8_new", "c" * 64, "d" * 64, provenance)
+    identity, digest = evaluator._build_run_identity(
+        evaluator.RUN_ID,
+        "c" * 64,
+        "d" * 64,
+        provenance,
+        "e" * 64,
+    )
     assert identity == {
-        "run_id": "phase8_new",
+        "run_id": evaluator.RUN_ID,
         "evaluator_git_commit": "a" * 40,
         "evaluator_source_sha256": "b" * 64,
         "validation_manifest_sha256": "c" * 64,
         "base_model_revision": evaluator.BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": "d" * 64,
+        "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": "e" * 64,
     }
 
     variants = [
-        ("phase8_other", "c" * 64, "d" * 64, provenance),
-        ("phase8_new", "e" * 64, "d" * 64, provenance),
-        ("phase8_new", "c" * 64, "f" * 64, provenance),
+        ("e" * 64, "c" * 64, "f" * 64, provenance),
+        ("c" * 64, "e" * 64, "d" * 64, provenance),
+        ("f" * 64, "c" * 64, "d" * 64, provenance),
         (
-            "phase8_new",
+            "c" * 64,
             "c" * 64,
             "d" * 64,
             {"git_commit": "e" * 40, "source_sha256": provenance["source_sha256"]},
         ),
         (
-            "phase8_new",
+            "c" * 64,
             "c" * 64,
             "d" * 64,
             {"git_commit": provenance["git_commit"], "source_sha256": {"scripts/evaluate_phase8.py": "f" * 64}},
         ),
     ]
     assert all(
-        evaluator._build_run_identity(run_id, manifest_sha, checkpoint_sha, changed_provenance)[1] != digest
-        for run_id, manifest_sha, checkpoint_sha, changed_provenance in variants
+        evaluator._build_run_identity(
+            evaluator.RUN_ID,
+            manifest_sha,
+            checkpoint_sha,
+            changed_provenance,
+            policy_sha,
+        )[1]
+        != digest
+        for policy_sha, manifest_sha, checkpoint_sha, changed_provenance in variants
     )
 
 
 def test_new_run_refuses_existing_directory_and_resume_refuses_missing_directory(monkeypatch, tmp_path):
     monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
-    run_id = "phase8_fresh_test"
+    run_id = evaluator.RUN_ID
     run_dir = evaluator.output_root_for_run_id(run_id)
     run_dir.mkdir(parents=True)
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="fresh output directory"):
         evaluator._load_complete_pairs(run_dir, run_id, "a" * 64, resume=False)
     with pytest.raises(evaluator.Phase8ExecutionError, match="without its existing output directory"):
+        monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path / "missing")
         evaluator._load_complete_pairs(
-            evaluator.output_root_for_run_id("phase8_missing"),
-            "phase8_missing",
+            evaluator.output_root_for_run_id(run_id),
+            run_id,
             "a" * 64,
             resume=True,
         )
@@ -269,6 +320,10 @@ def test_new_run_refuses_existing_directory_and_resume_refuses_missing_directory
 
 def test_fresh_run_writes_identity_only_under_selected_run_id(monkeypatch, tmp_path):
     monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
+    policy_path = evaluator.REPO_ROOT / evaluator.PHASE8_CONTEXT_POLICY_RELATIVE
+    policy_path.parent.mkdir(parents=True)
+    policy_path.write_text('{"version":"phase8_structured_context_v1"}\n', encoding="utf-8")
+    context_policy_sha = hashlib.sha256(policy_path.read_bytes()).hexdigest()
     checkpoint_sha = "d" * 64
     provenance = {
         "git_commit": "a" * 40,
@@ -280,11 +335,17 @@ def test_fresh_run_writes_identity_only_under_selected_run_id(monkeypatch, tmp_p
         "verify_phase7_artifacts",
         lambda _root: {"checkpoint_sha256": checkpoint_sha},
     )
-    run_id = "phase8_isolated_run"
+    run_id = evaluator.RUN_ID
     manifest_sha = "c" * 64
     run_dir = evaluator.output_root_for_run_id(run_id)
 
-    pairs, attempts = evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=False)
+    pairs, attempts = evaluator._load_complete_pairs(
+        run_dir,
+        run_id,
+        manifest_sha,
+        context_policy_sha,
+        resume=False,
+    )
 
     saved = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
     assert pairs == attempts == {}
@@ -296,24 +357,22 @@ def test_fresh_run_writes_identity_only_under_selected_run_id(monkeypatch, tmp_p
         "validation_manifest_sha256": manifest_sha,
         "base_model_revision": evaluator.BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": checkpoint_sha,
+        "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+        "context_policy_sha256": context_policy_sha,
     }
     assert (run_dir / "pairs").is_dir()
-    assert not evaluator.output_root_for_run_id(evaluator.RUN_ID).exists()
+    assert not (tmp_path / "results/raw/phase8_train_validation_3b_paired_v2").exists()
 
 
 def test_resume_with_another_run_id_cannot_fall_back_to_default_artifacts(monkeypatch, tmp_path):
     monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
-    legacy_dir = evaluator.output_root_for_run_id(evaluator.RUN_ID)
+    legacy_id = "phase8_train_validation_3b_paired_v2"
+    legacy_dir = tmp_path / "results" / "raw" / legacy_id
     legacy_dir.mkdir(parents=True)
     (legacy_dir / "sentinel").write_text("leave intact", encoding="utf-8")
 
-    with pytest.raises(evaluator.Phase8ExecutionError, match="without its existing output directory"):
-        evaluator._load_complete_pairs(
-            evaluator.output_root_for_run_id("phase8_fresh_test"),
-            "phase8_fresh_test",
-            "a" * 64,
-            resume=True,
-        )
+    with pytest.raises(evaluator.Phase8ExecutionError, match="fresh run ID"):
+        evaluator.validate_run_id(legacy_id)
 
     assert (legacy_dir / "sentinel").read_text(encoding="utf-8") == "leave intact"
 
@@ -323,6 +382,7 @@ def test_heldout_path_denial_normalizes_absolute_and_traversal_paths():
     assert evaluator._is_denied_heldout_path(str(heldout))
     assert evaluator._is_denied_heldout_path("benchmark/tasks/heldout/task-a/task.yaml")
     assert evaluator._is_denied_heldout_path("benchmark/tasks/heldout/../heldout/task-a/task.yaml")
+    assert evaluator._is_denied_heldout_path("benchmark/tasks/train/../heldout/task-a/task.yaml")
     assert not evaluator._is_denied_heldout_path("benchmark/tasks/train/task-a/task.yaml")
 
 
@@ -358,7 +418,7 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
 
         def tool(self, _name, _arguments):
             self.sandbox.toolbox.n_calls += 1
-            return {"output": "VISIBLE_TOOL_OUTPUT", "done": False}
+            return {"ok": True, "output": "VISIBLE_TOOL_OUTPUT", "done": False}
 
         def grade(self):
             return SimpleNamespace(
@@ -373,8 +433,14 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
     monkeypatch.setattr(
         collector,
         "preflight",
-        lambda *_args, **_kwargs: SimpleNamespace(status=collector.STATUS_OK, prompt_tokens=4),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            status=collector.STATUS_OK,
+            prompt_tokens=4,
+            prompt_token_ids=(1, 2, 3, 4),
+            prompt_sha256="a" * 64,
+        ),
     )
+    monkeypatch.setattr(collector, "_workspace_state_sha256", lambda _path: "b" * 64)
     monkeypatch.setattr(collector, "collect_patch", lambda *_args: "")
     monkeypatch.setattr(collector, "build_row", lambda **_kwargs: {"termination_reason": "max_turns"})
     monkeypatch.setattr(collector, "_public_context_telemetry", lambda *_args, **_kwargs: {})
@@ -419,6 +485,124 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
         assert "VISIBLE_TOOL_OUTPUT" in json.dumps(client.calls[1])
 
 
+def test_failed_initial_context_preflight_never_dispatches_to_model(monkeypatch):
+    raw = yaml.safe_load((REPO_ROOT / "configs/eval/baseline_phase6.yaml").read_text(encoding="utf-8"))
+    raw["server"]["backend"] = "native_vllm"
+    cfg = collector.BaselineConfig(raw)
+
+    class FakeSession:
+        max_turns = 2
+        done = False
+
+        def __init__(self):
+            self.sandbox = SimpleNamespace(
+                toolbox=SimpleNamespace(submitted=False, n_calls=0, max_tool_calls=8, log=[]),
+                repo_dir=Path("/tmp/phase8-preflight-failure"),
+            )
+
+        def grade(self):
+            return SimpleNamespace(
+                reward=0.0,
+                pass_fraction=0.0,
+                passed=0,
+                collected=0,
+                floor_tests=0,
+                gates=[],
+                submitted=False,
+            )
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(collector, "EpisodeSession", SimpleNamespace(open=lambda _task: FakeSession()))
+    monkeypatch.setattr(
+        collector,
+        "preflight",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            status=collector.STATUS_EXCEEDED,
+            prompt_tokens=7000,
+            prompt_token_ids=(1, 2, 3),
+            prompt_sha256="a" * 64,
+            detail="prompt exceeds context capacity",
+            budget=SimpleNamespace(
+                max_model_len=8192,
+                reserved_completion_tokens=1024,
+                safety_margin_tokens=64,
+                capacity=7104,
+            ),
+        ),
+    )
+    monkeypatch.setattr(collector, "collect_patch", lambda *_args: "")
+    monkeypatch.setattr(collector, "build_row", lambda **_kwargs: {"termination_reason": "error"})
+    monkeypatch.setattr(collector, "_public_context_telemetry", lambda *_args, **_kwargs: {})
+
+    class NeverDispatchClient:
+        def create_chat_completion(self, **_kwargs):
+            pytest.fail("model generation must not run after failed initial preflight")
+
+    outcome = collector.run_one_rollout(
+        cfg=cfg,
+        client=NeverDispatchClient(),
+        task=SimpleNamespace(id="task-a", data={"instruction": "Do the task."}),
+        rollout_id="phase8__task-a__r00",
+        rollout_index=0,
+        deadline=time.monotonic() + 30,
+        tokenizer=object(),
+        checkpoint_id=evaluator.CHECKPOINT_ID_BASE,
+    )
+
+    assert outcome.infrastructure_failure is not None
+    assert outcome.infrastructure_failure["error_type"] == "context_budget_exceeded"
+    assert outcome.infrastructure_failure["model_executed"] is False
+
+
+def test_private_context_evidence_is_complete_owner_only_and_immutable(tmp_path):
+    evidence = {
+        "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+        "prompt_observations": [{"prompt_sha256": "a" * 64}],
+        "tool_evidence": [
+            {
+                "sequence": 0,
+                "call_id": "call-0",
+                "tool": "edit_file",
+                "arguments": {"old_str": "private source"},
+                "output": "private tool output",
+                "workspace_state_sha256": "b" * 64,
+            }
+        ],
+    }
+    outcome = collector.RolloutOutcome(row={}, private_context_evidence=evidence)
+
+    relative, digest = evaluator._write_private_context_evidence(
+        tmp_path,
+        evaluator.RUN_ID,
+        "c" * 64,
+        "d" * 64,
+        "base_3b",
+        "task-a",
+        0,
+        123,
+        outcome,
+    )
+    path = tmp_path / relative
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert stat.S_IMODE(path.stat().st_mode) == evaluator.PRIVATE_MODE
+    assert evaluator.sha256_file(path) == digest
+    assert persisted["evidence"] == evidence
+    with pytest.raises(FileExistsError):
+        evaluator._write_private_context_evidence(
+            tmp_path,
+            evaluator.RUN_ID,
+            "c" * 64,
+            "d" * 64,
+            "base_3b",
+            "task-a",
+            0,
+            123,
+            outcome,
+        )
+
+
 def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, checkpoint_sha, _provenance, rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
     before_public = {arm: (run_dir / arm / "rollouts.jsonl").read_bytes() for arm in ("base_3b", "phase7_lora_3b")}
@@ -426,6 +610,16 @@ def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatc
     monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("completed pair reran"))
     monkeypatch.setattr(evaluator, "_load_engine", lambda *_args: pytest.fail("resume loaded a model"))
     manifest = {
+        "manifest_kind": "phase8_train_only_validation_v3",
+        "manifest_version": 2,
+        "run_id": run_id,
+        "context_policy": {
+            "version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+            "path": evaluator.PHASE8_CONTEXT_POLICY_RELATIVE,
+            "sha256": hashlib.sha256(
+                (evaluator.REPO_ROOT / evaluator.PHASE8_CONTEXT_POLICY_RELATIVE).read_bytes()
+            ).hexdigest(),
+        },
         "seed_schedule": [
             {"task_id": "task-a", "rollout_index": 0, "sampling_seed": 123},
             {"task_id": "task-a", "rollout_index": 1, "sampling_seed": 456},
@@ -524,6 +718,16 @@ def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch,
     monkeypatch.setattr(evaluator, "sha256_tree", lambda _path: checkpoint_sha)
     monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("seed mismatch ran inference"))
     manifest = {
+        "manifest_kind": "phase8_train_only_validation_v3",
+        "manifest_version": 2,
+        "run_id": run_id,
+        "context_policy": {
+            "version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
+            "path": evaluator.PHASE8_CONTEXT_POLICY_RELATIVE,
+            "sha256": hashlib.sha256(
+                (evaluator.REPO_ROOT / evaluator.PHASE8_CONTEXT_POLICY_RELATIVE).read_bytes()
+            ).hexdigest(),
+        },
         "seed_schedule": [{"task_id": "task-a", "rollout_index": 0, "sampling_seed": 999}],
         "adapter": {"sha256": checkpoint_sha},
     }

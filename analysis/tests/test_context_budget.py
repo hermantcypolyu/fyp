@@ -34,6 +34,8 @@ from analysis.context_budget import (
     load_tokenizer,
     measure,
     preflight,
+    prompt_hash,
+    render_chat_prompt,
     reward_eligible_rows,
 )
 
@@ -58,6 +60,27 @@ class FakeTokenizer:
         self.per_word = per_word
         self.calls: list[str] = []
 
+    def apply_chat_template(
+        self,
+        conversation: list[dict[str, Any]],
+        *,
+        chat_template: str | None,
+        tokenize: bool,
+        add_generation_prompt: bool,
+    ) -> str:
+        assert chat_template is None
+        assert tokenize is False
+        assert add_generation_prompt is True
+        parts = []
+        for message in conversation:
+            parts.append(f"<|{message['role']}|> {message.get('content') or ''}")
+            for call in message.get("tool_calls") or []:
+                function = call["function"]
+                parts.append(f"<|tool_call|> {function['name']} {json.dumps(function['arguments'], sort_keys=True)}")
+            if "tool_call_id" in message:
+                parts.append(f"<|tool_call_id|> {message['tool_call_id']}")
+        return " ".join(parts) + " <|assistant_generation|>"
+
     def __call__(self, text: str, add_special_tokens: bool = False) -> dict[str, list[int]]:
         assert add_special_tokens is False, "special tokens would make the count wrong by a constant"
         self.calls.append(text)
@@ -79,11 +102,11 @@ def budget() -> ContextBudget:
 def _messages(n_words: int, role: str = "user") -> list[dict[str, Any]]:
     """One message whose `measure` count is exactly `n_words`.
 
-    `measure` prefixes `<|role|>`, which costs one whitespace token, so the content is
-    one word short of the target.
+    The fake template charges one role marker and one generation marker, so the content
+    is two words short of the target.
     """
-    assert n_words >= 1
-    return [{"role": role, "content": " ".join(["w"] * (n_words - 1))}]
+    assert n_words >= 2
+    return [{"role": role, "content": " ".join(["w"] * (n_words - 2))}]
 
 
 def _exact_tokenizer() -> FakeTokenizer:
@@ -277,6 +300,194 @@ def test_compaction_elision_marker_names_the_loss(tokenizer: FakeTokenizer) -> N
     elided = [m["content"] for m in result.messages if m.get("role") == "tool"][0]
     assert "elided" in elided
     assert "LONG LONG" not in elided
+
+
+class CharacterTokenizer(FakeTokenizer):
+    """Make long JSON arguments consume predictable prompt capacity."""
+
+    def __call__(self, text: str, add_special_tokens: bool = False) -> dict[str, list[int]]:
+        assert add_special_tokens is False
+        self.calls.append(text)
+        return {"input_ids": list(range(len(text)))}
+
+
+def _structured_tool_history(
+    pair_count: int, *, large_arguments: bool
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "SYSTEM PROMPT"},
+        {"role": "user", "content": "TASK INSTRUCTION"},
+    ]
+    evidence = []
+    for sequence in range(pair_count):
+        call_id = f"call-{sequence}"
+        compactable = pair_count > 4 and sequence < pair_count - 4
+        old_size = 3000 if large_arguments and (compactable or pair_count <= 4) else 20
+        arguments = {
+            "path": "repo/src/pagination.py",
+            "old_str": "x" * old_size,
+            "new_str": "y" * old_size,
+        }
+        messages.extend(
+            [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": "edit_file",
+                                "arguments": json.dumps(arguments, separators=(",", ":")),
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": call_id, "content": f"result-{sequence}"},
+            ]
+        )
+        evidence.append(
+            {
+                "sequence": sequence,
+                "call_id": call_id,
+                "tool": "edit_file",
+                "status": "ok",
+                "arguments": arguments,
+                "output": f"result-{sequence}",
+                "workspace_state_sha256": f"{sequence + 1:064x}",
+            }
+        )
+    return messages, evidence
+
+
+def test_chat_template_renderer_returns_the_exact_token_sequence(tokenizer: FakeTokenizer) -> None:
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "edit_file", "arguments": '{"path":"repo/a.py"}'},
+                }
+            ],
+        }
+    ]
+    rendered, token_ids = render_chat_prompt(messages, tokenizer)
+    probe = preflight(messages, tokenizer, ContextBudget(1000, 100, 10))
+    assert tokenizer.calls[-1] == rendered
+    assert probe.prompt_token_ids == token_ids
+    assert probe.prompt_sha256 == prompt_hash(token_ids)
+    assert probe.prompt_tokens == len(token_ids)
+
+
+def test_structured_compaction_preserves_four_atomic_recent_pairs_and_hashes_old_edits() -> None:
+    tokenizer = CharacterTokenizer()
+    messages, evidence = _structured_tool_history(6, large_arguments=True)
+    original_evidence = json.loads(json.dumps(evidence))
+    policy = CompactionPolicy(
+        structured_tool_history=True,
+        observation_char_cap=2000,
+        min_char_cap=200,
+        keep_recent_tool_pairs=4,
+    )
+    budget = ContextBudget(max_model_len=6000, reserved_completion_tokens=1000, safety_margin_tokens=64)
+
+    result = compact_messages(
+        messages,
+        policy=policy,
+        tokenizer=tokenizer,
+        budget=budget,
+        tool_evidence=evidence,
+    )
+
+    call_ids = [call["id"] for message in result.messages for call in message.get("tool_calls", [])]
+    reply_ids = [message["tool_call_id"] for message in result.messages if message.get("role") == "tool"]
+    assert result.within_budget
+    assert result.compacted
+    assert result.replaced_observations == 2
+    assert call_ids == reply_ids == ["call-2", "call-3", "call-4", "call-5"]
+    assert result.messages[0]["content"] == "SYSTEM PROMPT"
+    assert result.messages[1]["content"] == "TASK INSTRUCTION"
+    assert [record["calls"][0]["sequence"] for record in result.structured_records] == [0, 1]
+    assert all(record["calls"][0]["tool"] == "edit_file" for record in result.structured_records)
+    assert all(record["calls"][0]["status"] == "ok" for record in result.structured_records)
+    assert all(len(record["calls"][0]["arguments_sha256"]) == 64 for record in result.structured_records)
+    assert all(len(record["calls"][0]["output_sha256"]) == 64 for record in result.structured_records)
+    assert all(len(record["calls"][0]["workspace_state_sha256"]) == 64 for record in result.structured_records)
+    assert evidence == original_evidence
+    recent_arguments = [
+        json.loads(call["function"]["arguments"])
+        for message in result.messages
+        for call in message.get("tool_calls", [])
+    ]
+    assert [len(arguments["old_str"]) for arguments in recent_arguments] == [20] * 4
+    assert all("x" * 100 not in (message.get("content") or "") for message in result.messages)
+
+
+def test_structured_compaction_records_are_deterministic() -> None:
+    messages, evidence = _structured_tool_history(6, large_arguments=True)
+    options = {
+        "policy": CompactionPolicy(structured_tool_history=True, keep_recent_tool_pairs=4),
+        "tokenizer": CharacterTokenizer(),
+        "budget": ContextBudget(max_model_len=6000, reserved_completion_tokens=1000, safety_margin_tokens=64),
+        "tool_evidence": evidence,
+    }
+
+    first = compact_messages(messages, **options)
+    second = compact_messages(messages, **options)
+    assert first.messages == second.messages
+    assert first.structured_records == second.structured_records
+    assert first.original_prompt_sha256 == second.original_prompt_sha256
+    assert first.compacted_prompt_sha256 == second.compacted_prompt_sha256
+
+
+def test_structured_compaction_caps_recent_observations_without_orphaning_calls() -> None:
+    messages, evidence = _structured_tool_history(4, large_arguments=False)
+    for sequence, message in enumerate(m for m in messages if m.get("role") == "tool"):
+        message["content"] = f"observation-{sequence} " + ("source " * 500)
+        evidence[sequence]["output"] = message["content"]
+
+    result = compact_messages(
+        messages,
+        policy=CompactionPolicy(
+            structured_tool_history=True,
+            observation_char_cap=2000,
+            min_char_cap=200,
+            keep_recent_tool_pairs=4,
+        ),
+        tokenizer=CharacterTokenizer(),
+        budget=ContextBudget(max_model_len=2600, reserved_completion_tokens=1000, safety_margin_tokens=64),
+        tool_evidence=evidence,
+    )
+
+    call_ids = [call["id"] for message in result.messages for call in message.get("tool_calls", [])]
+    reply_messages = [message for message in result.messages if message.get("role") == "tool"]
+    assert result.within_budget
+    assert call_ids == [f"call-{sequence}" for sequence in range(4)]
+    assert [message["tool_call_id"] for message in reply_messages] == call_ids
+    assert all(len(message["content"]) <= 260 for message in reply_messages)
+
+
+def test_structured_compaction_fails_closed_when_recent_json_arguments_cannot_fit() -> None:
+    messages, evidence = _structured_tool_history(4, large_arguments=True)
+    result = compact_messages(
+        messages,
+        policy=CompactionPolicy(structured_tool_history=True, keep_recent_tool_pairs=4),
+        tokenizer=CharacterTokenizer(),
+        budget=ContextBudget(max_model_len=6000, reserved_completion_tokens=1000, safety_margin_tokens=64),
+        tool_evidence=evidence,
+    )
+    assert result.within_budget is False
+    assert "could_not_fit_budget" in result.reasons
+    assert [message["tool_call_id"] for message in result.messages if message.get("role") == "tool"] == [
+        "call-0",
+        "call-1",
+        "call-2",
+        "call-3",
+    ]
 
 
 # ------------------------------------------------- 12-14: infrastructure failures

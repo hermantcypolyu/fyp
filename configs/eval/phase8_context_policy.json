@@ -1,0 +1,16 @@
+{
+  "version": "phase8_structured_context_v1",
+  "renderer": {
+    "implementation": "vllm_0_6_1_parse_chat_messages_hf_template",
+    "generation_input": "preflight_token_ids_passed_to_llm_generate"
+  },
+  "max_model_len": 8192,
+  "reserved_completion_tokens": 1024,
+  "safety_margin_tokens": 64,
+  "observation_char_cap": 2000,
+  "minimum_char_cap": 200,
+  "recent_complete_tool_call_reply_pairs": 4,
+  "older_pair_compaction": "deterministic_structured_record_v1",
+  "tool_arguments": "never_truncate_json",
+  "private_evidence_mode": "0600_immutable_per_attempt"
+}

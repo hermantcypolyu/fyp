@@ -1,11 +1,12 @@
 {
-  "manifest_kind": "phase8_train_only_validation",
-  "manifest_version": 1,
+  "manifest_kind": "phase8_train_only_validation_v3",
+  "manifest_version": 2,
+  "run_id": "phase8_train_validation_3b_paired_v3",
   "created_utc": "2026-12-19T13:31:50Z",
-  "git_commit": "6093454e261b88c0738f02a0bb3aeab1cbc0988b",
+  "git_commit": "61e3770b92c493c6f798172354639ab2ada12c87",
   "config": {
     "path": "configs/eval/phase8_validation.yaml",
-    "sha256": "111e3590df30209d71ac8f08d2dfcc2bc25fdc7cd3141e2f04d142ab39a6388f"
+    "sha256": "224544ef8b1b72f277f7473f3444d31c1126d287bc8021d9d668d4154c51b21b"
   },
   "task_split": "train",
   "heldout_enabled": false,
@@ -117,6 +118,27 @@
     "seed_derivation": "sha256_u32_v1",
     "rollouts_per_task": 8,
     "seed_plan_sha256": "ca28c3b2aa5b023fead8da0a87142f3f39d65478e54762c62b18b51e4db7e664"
+  },
+  "context_policy": {
+    "version": "phase8_structured_context_v1",
+    "path": "configs/eval/phase8_context_policy.json",
+    "sha256": "2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9",
+    "settings": {
+      "version": "phase8_structured_context_v1",
+      "renderer": {
+        "implementation": "vllm_0_6_1_parse_chat_messages_hf_template",
+        "generation_input": "preflight_token_ids_passed_to_llm_generate"
+      },
+      "max_model_len": 8192,
+      "reserved_completion_tokens": 1024,
+      "safety_margin_tokens": 64,
+      "observation_char_cap": 2000,
+      "minimum_char_cap": 200,
+      "recent_complete_tool_call_reply_pairs": 4,
+      "older_pair_compaction": "deterministic_structured_record_v1",
+      "tool_arguments": "never_truncate_json",
+      "private_evidence_mode": "0600_immutable_per_attempt"
+    }
   },
   "arms": {
     "base_3b": {

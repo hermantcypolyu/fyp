@@ -22,6 +22,7 @@ Everything here is pure and CPU-only: no network, no GPU, no model server.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Iterable, Sequence
@@ -63,6 +64,7 @@ INFRA_ERROR_TOKENIZER_MISSING = "tokenizer_unavailable"
 #: when it is handed a flattened string. Qwen2.5 adds a handful of control tokens per
 #: message; 64 covers the longest prompts this harness builds with a wide margin.
 DEFAULT_SAFETY_MARGIN_TOKENS = 64
+PHASE8_STRUCTURED_CONTEXT_VERSION = "phase8_structured_context_v1"
 
 #: Completion space reserved for the model's next reply. Mirrors the sampling config.
 DEFAULT_RESERVED_COMPLETION_TOKENS = 1024
@@ -80,6 +82,10 @@ class TokenizerUnavailableError(BudgetError):
     request through and reproduce exactly the Phase 6 bring-up failure, but with a
     measurement-shaped number recorded as if it were exact.
     """
+
+
+class PromptRendererError(BudgetError):
+    """The tokenizer cannot render the message shape used by the pinned vLLM path."""
 
 
 # ---------------------------------------------------------------- measurement
@@ -118,42 +124,105 @@ def load_tokenizer(model_path: str | Path | None = None, *, revision: str | None
         raise TokenizerUnavailableError(f"tokenizer could not be loaded from {model_path!r}: {exc}") from exc
 
 
-def _message_texts(messages: Sequence[dict[str, Any]]) -> list[str]:
-    """Flatten an OpenAI-style message list into text the tokenizer can count.
-
-    Tool calls are rendered back to JSON because that is what occupies the model's
-    context: the arguments it emitted, not just the prose it wrote.
-    """
-    parts: list[str] = []
+def _vllm_chat_conversation(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mirror vLLM 0.6.1 ``parse_chat_messages`` for this text-only harness."""
+    conversation: list[dict[str, Any]] = []
     for message in messages:
-        role = str(message.get("role", ""))
+        role = message.get("role")
+        if not isinstance(role, str):
+            raise PromptRendererError("chat message role must be a string")
         content = message.get("content")
-        text = "" if content is None else str(content)
-        parts.append(f"<|{role}|>\n{text}")
-        for call in message.get("tool_calls") or []:
-            fn = (call or {}).get("function") or {}
-            name = fn.get("name", "")
-            args = fn.get("arguments", "")
-            if not isinstance(args, str):
-                args = json.dumps(args, sort_keys=True)
-            parts.append(f"<|tool_call|>{name}{args}")
-    return parts
+        if content is None:
+            text = ""
+        elif isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text_parts = []
+            for part in content:
+                if not isinstance(part, dict):
+                    raise PromptRendererError("chat content parts must be objects")
+                if part.get("type") == "text" and isinstance(part.get("text"), str):
+                    text_parts.append(part["text"])
+                elif part.get("type") == "refusal" and isinstance(part.get("refusal"), str):
+                    text_parts.append(part["refusal"])
+                else:
+                    raise PromptRendererError(f"unsupported Phase 8 chat content part: {part.get('type')!r}")
+            text = "\n".join(text_parts)
+        else:
+            raise PromptRendererError(f"unsupported Phase 8 chat content type: {type(content).__name__}")
+
+        parsed: dict[str, Any] = {"role": role, "content": text}
+        if role == "assistant" and "tool_calls" in message:
+            calls = message["tool_calls"]
+            if not isinstance(calls, list):
+                raise PromptRendererError("assistant tool_calls must be a list")
+            parsed_calls = []
+            for call in calls:
+                if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                    raise PromptRendererError("assistant tool call must contain a function object")
+                fn = dict(call["function"])
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        fn["arguments"] = json.loads(args)
+                    except json.JSONDecodeError as exc:
+                        raise PromptRendererError("assistant tool arguments are not valid JSON") from exc
+                parsed_call = dict(call)
+                parsed_call["function"] = fn
+                parsed_calls.append(parsed_call)
+            parsed["tool_calls"] = parsed_calls
+        elif role == "tool" and isinstance(message.get("tool_call_id"), str):
+            parsed["tool_call_id"] = message["tool_call_id"]
+        if isinstance(message.get("name"), str):
+            parsed["name"] = message["name"]
+        conversation.append(parsed)
+    return conversation
+
+
+def render_chat_prompt(messages: Sequence[dict[str, Any]], tokenizer: Any) -> tuple[str, tuple[int, ...]]:
+    """Render as vLLM 0.6.1 ``LLM.chat`` does and return exact input token IDs.
+
+    Phase 8 passes these IDs directly to ``LLM.generate`` so generation cannot run
+    a second, divergent chat-template/rendering pass after preflight.
+    """
+    if tokenizer is None:
+        raise TokenizerUnavailableError("a pinned tokenizer is required for exact chat rendering")
+    apply_template = getattr(tokenizer, "apply_chat_template", None)
+    if not callable(apply_template):
+        raise PromptRendererError("tokenizer does not expose apply_chat_template")
+    conversation = _vllm_chat_conversation(messages)
+    try:
+        rendered = apply_template(
+            conversation=conversation,
+            chat_template=None,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    except Exception as exc:
+        raise PromptRendererError(f"pinned chat template could not render the prompt: {exc}") from exc
+    if not isinstance(rendered, str):
+        raise PromptRendererError("chat template must render a string prompt")
+    try:
+        encoded = tokenizer(rendered, add_special_tokens=False)
+        ids = encoded["input_ids"] if isinstance(encoded, dict) else encoded.input_ids
+    except Exception as exc:
+        raise PromptRendererError(f"pinned tokenizer could not encode the rendered prompt: {exc}") from exc
+    if not isinstance(ids, (list, tuple)) or any(
+        isinstance(token_id, bool) or not isinstance(token_id, int) for token_id in ids
+    ):
+        raise PromptRendererError("tokenizer returned malformed prompt token IDs")
+    return rendered, tuple(ids)
+
+
+def prompt_hash(prompt_token_ids: Sequence[int]) -> str:
+    """Hash the exact token sequence handed to the generation engine."""
+    encoded = json.dumps(list(prompt_token_ids), separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def measure(messages: Sequence[dict[str, Any]], tokenizer: Any) -> int:
-    """Exact prompt-token count for a message list.
-
-    Raises :class:`TokenizerUnavailableError` when `tokenizer` is None: an unmeasurable
-    prompt is an infrastructure problem, never a zero-token prompt.
-    """
-    if tokenizer is None:
-        raise TokenizerUnavailableError(
-            "measure() requires a tokenizer; refusing to estimate prompt tokens from characters"
-        )
-    payload = "\n".join(_message_texts(messages))
-    encoded = tokenizer(payload, add_special_tokens=False)
-    ids = encoded["input_ids"] if isinstance(encoded, dict) else encoded.input_ids
-    return len(ids)
+    """Exact chat-template prompt-token count; never a flattened-text estimate."""
+    return len(render_chat_prompt(messages, tokenizer)[1])
 
 
 # ---------------------------------------------------------------- the budget
@@ -208,6 +277,8 @@ class Probe:
     budget: ContextBudget
     status: str
     detail: str = ""
+    prompt_token_ids: tuple[int, ...] | None = None
+    prompt_sha256: str | None = None
 
     @property
     def admissible(self) -> bool:
@@ -254,8 +325,9 @@ def preflight(
             detail="tokenizer unavailable; prompt tokens cannot be measured exactly",
         )
     try:
-        prompt_tokens = measure(messages, tokenizer)
-    except TokenizerUnavailableError as exc:
+        _rendered, token_ids = render_chat_prompt(messages, tokenizer)
+        prompt_tokens = len(token_ids)
+    except (TokenizerUnavailableError, PromptRendererError) as exc:
         return Probe(
             prompt_tokens=None,
             budget=budget,
@@ -275,8 +347,16 @@ def preflight(
                 f"+ {budget.safety_margin_tokens} margin) but max_model_len is "
                 f"{budget.max_model_len}"
             ),
+            prompt_token_ids=token_ids,
+            prompt_sha256=prompt_hash(token_ids),
         )
-    return Probe(prompt_tokens=prompt_tokens, budget=budget, status=STATUS_OK)
+    return Probe(
+        prompt_tokens=prompt_tokens,
+        budget=budget,
+        status=STATUS_OK,
+        prompt_token_ids=token_ids,
+        prompt_sha256=prompt_hash(token_ids),
+    )
 
 
 # ---------------------------------------------------------------- compaction
@@ -305,6 +385,8 @@ class CompactionPolicy:
     #: The smallest per-message character cap compaction will shrink to. Below this a
     #: retained observation stops being useful, so compaction drops it entirely instead.
     min_char_cap: int = 200
+    structured_tool_history: bool = False
+    keep_recent_tool_pairs: int = 4
 
 
 @dataclass
@@ -322,11 +404,255 @@ class CompactionResult:
     within_budget: bool | None = None
     #: The measured prompt tokens of the returned messages, when measurement was possible.
     prompt_tokens: int | None = None
+    original_prompt_sha256: str | None = None
+    compacted_prompt_sha256: str | None = None
+    structured_records: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _content_chars(message: dict[str, Any]) -> int:
     """Characters in a message's own content, ignoring tool-call arguments."""
     return len(str(message.get("content") or ""))
+
+
+def _sha256_json(value: Any) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _structured_tool_groups(
+    messages: Sequence[dict[str, Any]],
+    tool_evidence: Sequence[dict[str, Any]],
+) -> list[tuple[int, int, dict[str, Any]]]:
+    evidence_by_id: dict[str, dict[str, Any]] = {}
+    for evidence in tool_evidence:
+        call_id = evidence.get("call_id")
+        if not isinstance(call_id, str) or call_id in evidence_by_id:
+            raise PromptRendererError("structured context evidence has a missing or duplicate call ID")
+        evidence_by_id[call_id] = evidence
+
+    groups: list[tuple[int, int, dict[str, Any]]] = []
+    seen_call_ids: set[str] = set()
+    seen_sequences: set[int] = set()
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not calls:
+            if message.get("role") == "tool":
+                raise PromptRendererError("orphaned tool reply cannot be compacted")
+            index += 1
+            continue
+        if not isinstance(calls, list) or not calls:
+            raise PromptRendererError("assistant tool_calls must be a non-empty list")
+        call_ids = []
+        for call in calls:
+            call_id = call.get("id") if isinstance(call, dict) else None
+            if not isinstance(call_id, str) or call_id in seen_call_ids:
+                raise PromptRendererError("assistant tool call has a missing or duplicate ID")
+            call_ids.append(call_id)
+            seen_call_ids.add(call_id)
+
+        end = index + 1 + len(call_ids)
+        if end > len(messages):
+            raise PromptRendererError("assistant tool-call group is missing one or more replies")
+        replies = messages[index + 1 : end]
+        if any(reply.get("role") != "tool" for reply in replies):
+            raise PromptRendererError("tool-call group is not followed by its complete replies")
+        if [reply.get("tool_call_id") for reply in replies] != call_ids:
+            raise PromptRendererError("tool-call/reply IDs are inconsistent")
+
+        compact_calls = []
+        for call, reply in zip(calls, replies, strict=True):
+            call_id = call["id"]
+            evidence = evidence_by_id.get(call_id)
+            if evidence is None:
+                raise PromptRendererError(f"private tool evidence is missing for {call_id}")
+            fn = call.get("function")
+            if not isinstance(fn, dict) or not isinstance(fn.get("name"), str):
+                raise PromptRendererError("tool call identity is malformed")
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError as exc:
+                    raise PromptRendererError("tool arguments are not valid JSON") from exc
+            if not isinstance(args, dict):
+                raise PromptRendererError("tool arguments must decode to an object")
+            status = evidence.get("status")
+            if status not in {"ok", "error"}:
+                raise PromptRendererError("private tool evidence has an invalid status")
+            output = reply.get("content") or ""
+            if (
+                evidence.get("tool") != fn["name"]
+                or evidence.get("arguments") != args
+                or evidence.get("output") != output
+            ):
+                raise PromptRendererError("tool-call messages do not match their private evidence")
+            state_sha = evidence.get("workspace_state_sha256")
+            sequence = evidence.get("sequence")
+            if (
+                not isinstance(sequence, int)
+                or isinstance(sequence, bool)
+                or sequence < 0
+                or sequence in seen_sequences
+                or not isinstance(state_sha, str)
+                or len(state_sha) != 64
+                or any(char not in "0123456789abcdef" for char in state_sha)
+            ):
+                raise PromptRendererError("private tool evidence has an invalid sequence or workspace-state SHA-256")
+            seen_sequences.add(sequence)
+            compact_calls.append(
+                {
+                    "sequence": sequence,
+                    "tool": fn["name"],
+                    "status": status,
+                    "arguments_sha256": _sha256_json(args),
+                    "output_sha256": hashlib.sha256(output.encode("utf-8")).hexdigest(),
+                    "workspace_state_sha256": state_sha,
+                }
+            )
+        pair_record = {
+            "record_type": "phase8_tool_history",
+            "version": "phase8_structured_context_v1",
+            "pair_sequence": len(groups),
+            "calls": compact_calls,
+        }
+        groups.append((index, end, pair_record))
+        index = end
+    return groups
+
+
+def _compact_structured_messages(
+    messages: Sequence[dict[str, Any]],
+    *,
+    policy: CompactionPolicy,
+    tokenizer: Any,
+    budget: ContextBudget,
+    tool_evidence: Sequence[dict[str, Any]],
+) -> CompactionResult:
+    if policy.keep_recent_tool_pairs < 0:
+        raise BudgetError("keep_recent_tool_pairs must be >= 0")
+    original = [dict(message) for message in messages]
+    original_probe = preflight(original, tokenizer, budget)
+    if original_probe.status == STATUS_TOKENIZER_UNAVAILABLE:
+        return CompactionResult(
+            messages=original,
+            compacted=False,
+            replaced_observations=0,
+            chars_before=sum(_content_chars(m) for m in original),
+            chars_after=sum(_content_chars(m) for m in original),
+            within_budget=False,
+            prompt_tokens=None,
+        )
+
+    groups = _structured_tool_groups(original, tool_evidence)
+    recent_start = max(0, len(groups) - policy.keep_recent_tool_pairs)
+    compacted_group_starts = {start: (end, record) for start, end, record in groups}
+    compacted_indices = {index for start, end, _record in groups[:recent_start] for index in range(start, end)}
+
+    system_indexes = {i for i, message in enumerate(original) if message.get("role") == "system"}
+    first_user_index = next(
+        (i for i, message in enumerate(original) if message.get("role") == "user"),
+        None,
+    )
+    preserve_indexes = system_indexes | ({first_user_index} if first_user_index is not None else set())
+    preserved_message_ids = {id(original[i]) for i in preserve_indexes}
+    base: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    replaced_pairs = 0
+    index = 0
+    while index < len(original):
+        if index in preserve_indexes:
+            base.append(original[index])
+            index += 1
+            continue
+        group = compacted_group_starts.get(index)
+        if group is not None and index in compacted_indices:
+            end, record = group
+            records.append(record)
+            base.append(
+                {
+                    "role": "assistant",
+                    "content": "[phase8_structured_tool_history_v1] "
+                    + json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
+                }
+            )
+            replaced_pairs += 1
+            index = end
+            continue
+        if index in compacted_indices:
+            index += 1
+            continue
+        base.append(original[index])
+        index += 1
+
+    chars_before = sum(_content_chars(message) for message in original)
+    cap = policy.observation_char_cap
+    elide_prose = False
+    passes = 0
+    result = base
+    probe = original_probe
+    max_passes = 16
+    while passes < max_passes:
+        passes += 1
+        rebuilt = []
+        for message in base:
+            clipped = dict(message)
+            content = message.get("content")
+            text = "" if content is None else str(content)
+            is_structured_record = text.startswith("[phase8_structured_tool_history_v1] ")
+            is_preserved = id(message) in preserved_message_ids
+            if is_structured_record or is_preserved:
+                rebuilt.append(clipped)
+                continue
+            if message.get("role") == "tool":
+                if elide_prose and text:
+                    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                    clipped["content"] = f"[tool output elided; chars={len(text)}; sha256={digest}]"
+                elif len(text) > cap:
+                    clipped["content"] = _clip(text, cap) + f"\n[... {len(text) - cap} chars elided ...]"
+                rebuilt.append(clipped)
+                continue
+            if message.get("role") in {"assistant", "user"} and text:
+                if elide_prose:
+                    clipped["content"] = "[message elided by Phase 8 structured context policy]"
+                elif len(text) > cap:
+                    clipped["content"] = _clip(text, cap) + f"\n[... {len(text) - cap} chars elided ...]"
+            rebuilt.append(clipped)
+        result = rebuilt
+        probe = preflight(result, tokenizer, budget)
+        if probe.admissible:
+            break
+        if cap > policy.min_char_cap:
+            cap = max(policy.min_char_cap, cap // 2)
+        elif not elide_prose:
+            elide_prose = True
+        else:
+            break
+
+    chars_after = sum(_content_chars(message) for message in result)
+    compacted = result != original
+    reasons = []
+    if replaced_pairs:
+        reasons.append(f"structured_tool_pairs_{replaced_pairs}")
+    if passes > 1:
+        reasons.append(f"compaction_passes_{passes}")
+    if not probe.admissible:
+        reasons.append("could_not_fit_budget")
+    return CompactionResult(
+        messages=result,
+        compacted=compacted,
+        replaced_observations=replaced_pairs,
+        chars_before=chars_before,
+        chars_after=chars_after,
+        reasons=reasons,
+        passes=passes,
+        within_budget=probe.admissible,
+        prompt_tokens=probe.prompt_tokens,
+        original_prompt_sha256=original_probe.prompt_sha256,
+        compacted_prompt_sha256=probe.prompt_sha256,
+        structured_records=records,
+    )
 
 
 def compact_messages(
@@ -335,6 +661,7 @@ def compact_messages(
     policy: CompactionPolicy | None = None,
     tokenizer: Any = None,
     budget: ContextBudget | None = None,
+    tool_evidence: Sequence[dict[str, Any]] = (),
 ) -> CompactionResult:
     """Shrink a conversation deterministically until it measures within `budget`.
 
@@ -369,6 +696,16 @@ def compact_messages(
     Nothing is summarised by a model and no tool call is removed from the transcript.
     """
     policy = policy or CompactionPolicy()
+    if policy.structured_tool_history:
+        if tokenizer is None or budget is None:
+            raise BudgetError("structured Phase 8 compaction requires an exact tokenizer and context budget")
+        return _compact_structured_messages(
+            messages,
+            policy=policy,
+            tokenizer=tokenizer,
+            budget=budget,
+            tool_evidence=tool_evidence,
+        )
     # The hard limit is only enforceable when both halves of the measurement exist. Without
     # them this degrades to the old character-only behaviour, and says so, rather than
     # silently claiming to have enforced a budget it never looked at.
