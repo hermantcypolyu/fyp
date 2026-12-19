@@ -8,9 +8,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -46,21 +47,35 @@ PROVENANCE_SOURCE_PATHS = (
     "analysis/sampling_seeds.py",
     "analysis/trace.py",
     "analysis/trace_schema.json",
+    "analysis/trace_schema_v2.json",
+    "analysis/versions.py",
+    "benchmark/schema/task.schema.json",
+    "benchmark/tools/globs.py",
+    "benchmark/tools/patch_utils.py",
     "benchmark/tools/task_loader.py",
     "configs/eval/baseline_phase6.yaml",
     "configs/eval/phase8_context_policy.json",
     "configs/eval/phase8_validation.yaml",
+    "envs/coding_env/docker_sandbox.py",
+    "envs/coding_env/limits.py",
     "envs/coding_env/sandbox.py",
     "envs/coding_env/session.py",
+    "envs/coding_env/swe_gym_session.py",
+    "envs/coding_env/swe_gym_verifier.py",
     "envs/coding_env/tools.py",
     "envs/coding_env/verifier.py",
+    "pyproject.toml",
     "rewards/compose.py",
     "scripts/check_heldout_seal.py",
     "scripts/collect_baseline_rollouts.py",
     "scripts/evaluate_phase8.py",
     "scripts/phase8_cpu_preflight.py",
+    "scripts/verify_swe_gym_pilot.py",
     "training/vllm_adapter.py",
+    "uv.lock",
 )
+EVALUATION_INPUT_SCHEME = "phase8_task_trees_and_runtime_files_sha256_v1"
+EVALUATION_RUNTIME_INPUT_PATHS = tuple(PROVENANCE_SOURCE_PATHS)
 
 
 def _context_policy_record() -> dict[str, Any]:
@@ -109,7 +124,7 @@ def _git_output(*args: str) -> str:
 
 def _implementation_provenance() -> dict[str, Any]:
     return {
-        "scheme": "phase8_source_files_sha256_v1",
+        "scheme": "phase8_source_files_sha256_v2",
         "implementation_base_commit": _git_output("rev-parse", "HEAD"),
         "implementation_sources_sha256": {path: sha256_file(REPO_ROOT / path) for path in PROVENANCE_SOURCE_PATHS},
     }
@@ -118,7 +133,7 @@ def _implementation_provenance() -> dict[str, Any]:
 def _verify_implementation_provenance(provenance: Any) -> None:
     if (
         not isinstance(provenance, dict)
-        or provenance.get("scheme") != "phase8_source_files_sha256_v1"
+        or provenance.get("scheme") != "phase8_source_files_sha256_v2"
         or not isinstance(provenance.get("implementation_base_commit"), str)
         or re.fullmatch(r"[0-9a-f]{40}", provenance["implementation_base_commit"]) is None
     ):
@@ -148,6 +163,214 @@ def _verify_execution_policy_config() -> dict[str, Any]:
     if not isinstance(config, dict) or config.get("guards") != expected:
         raise Phase8ProtocolError("Phase 8 GPU/preflight policy config is incomplete or ambiguous")
     return expected
+
+
+def _validate_input_relative_path(value: str) -> tuple[str, ...]:
+    path = PurePosixPath(value)
+    if (
+        not value
+        or "\\" in value
+        or path.is_absolute()
+        or path.as_posix() != value
+        or any(part in {"", ".", ".."} for part in path.parts)
+    ):
+        raise Phase8ProtocolError(f"non-canonical evaluation input path: {value!r}")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise Phase8ProtocolError(f"evaluation input path is not valid UTF-8: {value!r}") from exc
+    return path.parts
+
+
+def _input_directory_flags() -> int:
+    required = (
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and os.open in os.supports_dir_fd
+        and os.stat in os.supports_dir_fd
+        and os.scandir in os.supports_fd
+    )
+    if not required:
+        raise Phase8ProtocolError("evaluation input hashing requires POSIX descriptor-relative no-follow access")
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _open_input_directory(parent_fd: int, name: str, display_path: str) -> int:
+    try:
+        fd = os.open(name, _input_directory_flags(), dir_fd=parent_fd)
+    except OSError as exc:
+        raise Phase8ProtocolError(f"evaluation input directory is missing or unsafe: {display_path}") from exc
+    if not stat.S_ISDIR(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Phase8ProtocolError(f"evaluation input path is not a directory: {display_path}")
+    return fd
+
+
+def _open_input_parent(root_fd: int, parts: tuple[str, ...], display_path: str) -> int:
+    current_fd = os.dup(root_fd)
+    try:
+        for component in parts:
+            next_fd = _open_input_directory(current_fd, component, display_path)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except Exception:
+        os.close(current_fd)
+        raise
+
+
+def _hash_input_file_at(parent_fd: int, name: str, relative_path: str, expected_stat: os.stat_result) -> str:
+    if not stat.S_ISREG(expected_stat.st_mode):
+        raise Phase8ProtocolError(f"evaluation input is a symlink or special file: {relative_path}")
+    try:
+        fd = os.open(
+            name,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+    except OSError as exc:
+        raise Phase8ProtocolError(f"cannot safely open evaluation input: {relative_path}") from exc
+    try:
+        opened_stat = os.fstat(fd)
+        if not stat.S_ISREG(opened_stat.st_mode) or (opened_stat.st_dev, opened_stat.st_ino) != (
+            expected_stat.st_dev,
+            expected_stat.st_ino,
+        ):
+            raise Phase8ProtocolError(f"evaluation input changed while opening: {relative_path}")
+        digest = hashlib.sha256()
+        while block := os.read(fd, 1024 * 1024):
+            digest.update(block)
+        final_stat = os.fstat(fd)
+        if (
+            (final_stat.st_dev, final_stat.st_ino) != (opened_stat.st_dev, opened_stat.st_ino)
+            or final_stat.st_size != opened_stat.st_size
+            or final_stat.st_mtime_ns != opened_stat.st_mtime_ns
+            or final_stat.st_ctime_ns != opened_stat.st_ctime_ns
+        ):
+            raise Phase8ProtocolError(f"evaluation input changed while hashing: {relative_path}")
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _hash_evaluation_inputs(
+    task_ids: list[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+    runtime_paths: tuple[str, ...] = EVALUATION_RUNTIME_INPUT_PATHS,
+) -> dict[str, str]:
+    if len(task_ids) != len(set(task_ids)):
+        raise Phase8ProtocolError("duplicate task IDs in evaluation input fingerprint request")
+    for task_id in task_ids:
+        if re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", task_id) is None:
+            raise Phase8ProtocolError(f"invalid task ID in evaluation input fingerprint: {task_id!r}")
+
+    flags = _input_directory_flags()
+    root = Path(repo_root).resolve(strict=True)
+    try:
+        root_fd = os.open(root, flags)
+    except OSError as exc:
+        raise Phase8ProtocolError(f"evaluation repository root is not a real directory: {root}") from exc
+    files: dict[str, str] = {}
+
+    def add_file(parent_fd: int, name: str, relative_path: str, info: os.stat_result) -> None:
+        if relative_path in files:
+            raise Phase8ProtocolError(f"duplicate evaluation input path: {relative_path}")
+        files[relative_path] = _hash_input_file_at(parent_fd, name, relative_path, info)
+
+    def walk_task_tree(directory_fd: int, relative_directory: str) -> None:
+        try:
+            with os.scandir(directory_fd) as entries:
+                names = sorted(entry.name for entry in entries)
+        except OSError as exc:
+            raise Phase8ProtocolError(f"cannot enumerate evaluation task input: {relative_directory}") from exc
+        for name in names:
+            relative_path = f"{relative_directory}/{name}"
+            try:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except OSError as exc:
+                raise Phase8ProtocolError(f"cannot inspect evaluation task input: {relative_path}") from exc
+            if stat.S_ISLNK(info.st_mode):
+                raise Phase8ProtocolError(f"symlinked evaluation task input is forbidden: {relative_path}")
+            if stat.S_ISDIR(info.st_mode):
+                child_fd = _open_input_directory(directory_fd, name, relative_path)
+                try:
+                    child_info = os.fstat(child_fd)
+                    if (child_info.st_dev, child_info.st_ino) != (info.st_dev, info.st_ino):
+                        raise Phase8ProtocolError(f"evaluation task directory changed while walking: {relative_path}")
+                    walk_task_tree(child_fd, relative_path)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(info.st_mode):
+                add_file(directory_fd, name, relative_path, info)
+            else:
+                raise Phase8ProtocolError(f"special evaluation task input is forbidden: {relative_path}")
+
+    try:
+        for relative_path in sorted(runtime_paths):
+            parts = _validate_input_relative_path(relative_path)
+            if not parts:
+                raise Phase8ProtocolError(f"runtime input path is empty: {relative_path}")
+            parent_fd = _open_input_parent(root_fd, parts[:-1], relative_path)
+            try:
+                try:
+                    info = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                except OSError as exc:
+                    raise Phase8ProtocolError(f"required runtime input is missing: {relative_path}") from exc
+                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                    raise Phase8ProtocolError(f"runtime input is a symlink or special file: {relative_path}")
+                add_file(parent_fd, parts[-1], relative_path, info)
+            finally:
+                os.close(parent_fd)
+
+        for task_id in sorted(task_ids):
+            relative_directory = f"benchmark/tasks/train/{task_id}"
+            task_fd = _open_input_parent(root_fd, _validate_input_relative_path(relative_directory), relative_directory)
+            try:
+                walk_task_tree(task_fd, relative_directory)
+            finally:
+                os.close(task_fd)
+    finally:
+        os.close(root_fd)
+
+    if len(files) != len(set(files)):
+        raise Phase8ProtocolError("duplicate canonical paths in evaluation input fingerprint")
+    return dict(sorted(files.items()))
+
+
+def _evaluation_inputs_record(
+    task_ids: list[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+    runtime_paths: tuple[str, ...] = EVALUATION_RUNTIME_INPUT_PATHS,
+) -> dict[str, Any]:
+    files = _hash_evaluation_inputs(task_ids, repo_root=repo_root, runtime_paths=runtime_paths)
+    canonical = json.dumps(
+        [{"path": path, "sha256": digest} for path, digest in files.items()],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    return {
+        "scheme": EVALUATION_INPUT_SCHEME,
+        "files_sha256": files,
+        "sha256": hashlib.sha256(canonical).hexdigest(),
+    }
+
+
+def _verify_evaluation_inputs(
+    record: Any,
+    task_ids: list[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+    runtime_paths: tuple[str, ...] = EVALUATION_RUNTIME_INPUT_PATHS,
+) -> None:
+    if not isinstance(record, dict) or record != _evaluation_inputs_record(
+        task_ids,
+        repo_root=repo_root,
+        runtime_paths=runtime_paths,
+    ):
+        raise Phase8ProtocolError("Phase 8 evaluation-input fingerprint mismatch")
 
 
 def _task_hashes(task_ids: list[str]) -> dict[str, str]:
@@ -203,6 +426,7 @@ def build_manifest() -> dict[str, Any]:
         "training_tasks_excluded": artifacts["training_task_ids"],
         "task_ids": allowlist,
         "task_yaml_sha256": task_hashes,
+        "evaluation_inputs": _evaluation_inputs_record(allowlist),
         "benchmark_train_allowlist_sha256": benchmark_hash,
         "base_model": {
             "name": BASE_MODEL_NAME,
@@ -290,6 +514,7 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
     expected_task_ids, expected_allowlist_hash = build_train_validation_allowlist(REPO_ROOT)
     if task_ids != expected_task_ids:
         raise Phase8ProtocolError("validation task list differs from the frozen train-only allowlist")
+    _verify_evaluation_inputs(manifest.get("evaluation_inputs"), task_ids)
     if manifest.get("benchmark_train_allowlist_sha256") != expected_allowlist_hash:
         raise Phase8ProtocolError("validation allowlist digest mismatch")
     excluded = set(manifest.get("training_tasks_excluded", []))

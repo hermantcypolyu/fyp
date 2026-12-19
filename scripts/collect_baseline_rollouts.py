@@ -1159,7 +1159,7 @@ def run_one_rollout(
                     "turn_index": turns_used,
                     "phase": "before_compaction",
                     "prompt_sha256": probe.prompt_sha256,
-                    "rendered_prompt_sha256": probe.rendered_prompt_sha256,
+                    "runtime_rendered_prompt_sha256": probe.rendered_prompt_sha256,
                     "prompt_tokens": probe.prompt_tokens,
                 }
             )
@@ -1211,8 +1211,8 @@ def run_one_rollout(
                         "phase": "after_compaction",
                         "original_prompt_sha256": compaction.original_prompt_sha256,
                         "compacted_prompt_sha256": compaction.compacted_prompt_sha256,
-                        "original_rendered_prompt_sha256": compaction.original_rendered_prompt_sha256,
-                        "compacted_rendered_prompt_sha256": compaction.compacted_rendered_prompt_sha256,
+                        "runtime_original_rendered_prompt_sha256": compaction.original_rendered_prompt_sha256,
+                        "runtime_compacted_rendered_prompt_sha256": compaction.compacted_rendered_prompt_sha256,
                         "prompt_tokens": compaction.prompt_tokens,
                         "within_budget": compaction.within_budget,
                     }
@@ -1258,7 +1258,7 @@ def run_one_rollout(
                     "canonical_prompt_token_ids": list(probe.prompt_token_ids),
                     "prompt_sha256": probe.prompt_sha256,
                     "prompt_token_ids_sha256": probe.prompt_sha256,
-                    "rendered_prompt_sha256": probe.rendered_prompt_sha256,
+                    "runtime_rendered_prompt_sha256": probe.rendered_prompt_sha256,
                     "prompt_tokens": probe.prompt_tokens,
                 }
                 prompt_observations.append(generation_observation)

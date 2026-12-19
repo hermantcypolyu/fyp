@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import secrets
 import stat
 import sys
 from collections.abc import Iterable, Iterator
@@ -49,6 +50,10 @@ __all__ = [
     "collect_patch",
     "read_jsonl",
     "read_private_jsonl",
+    "secure_append_bytes_beneath",
+    "secure_atomic_write_bytes_beneath",
+    "secure_create_directory_beneath",
+    "secure_read_optional_bytes_beneath",
     "secure_write_private_log",
     "secure_write_private_log_immutable",
     "validate_row",
@@ -800,3 +805,360 @@ def secure_read_private_log_immutable(path: Path, *, root: Path) -> bytes:
         for fd in reversed(opened):
             os.close(fd)
         os.close(root_fd)
+
+
+def _artifact_target(path: Path, root: Path) -> tuple[Path, tuple[str, ...], str]:
+    root = Path(os.path.abspath(os.path.normpath(root)))
+    target = Path(os.path.abspath(os.path.normpath(path)))
+    try:
+        relative = target.relative_to(root)
+    except ValueError as exc:
+        raise TraceError(f"artifact path escapes selected run directory: {path}") from exc
+    if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+        raise TraceError(f"invalid artifact path: {path}")
+    return root, relative.parts[:-1], relative.parts[-1]
+
+
+def _open_artifact_directory_at(parent_fd: int, name: str, *, create: bool, mode: int) -> tuple[int, tuple[int, int]]:
+    flags = _secure_directory_flags()
+    try:
+        child_fd = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            os.mkdir(name, mode, dir_fd=parent_fd)
+            child_fd = os.open(name, flags, dir_fd=parent_fd)
+        except OSError as exc:
+            raise TraceError(f"cannot safely create artifact directory: {name}") from exc
+    except OSError as exc:
+        raise TraceError(f"artifact parent is not a real directory: {name}") from exc
+
+    info = os.fstat(child_fd)
+    if not stat.S_ISDIR(info.st_mode):
+        os.close(child_fd)
+        raise TraceError(f"artifact parent is not a directory: {name}")
+    return child_fd, (info.st_dev, info.st_ino)
+
+
+def _open_artifact_parent_chain(
+    root_fd: int, components: tuple[str, ...], *, create: bool, directory_mode: int
+) -> tuple[list[int], list[tuple[int, int]]]:
+    opened = [os.dup(root_fd)]
+    identities: list[tuple[int, int]] = []
+    try:
+        for component in components:
+            child_fd, identity = _open_artifact_directory_at(
+                opened[-1],
+                component,
+                create=create,
+                mode=directory_mode,
+            )
+            opened.append(child_fd)
+            identities.append(identity)
+        return opened, identities
+    except Exception:
+        for fd in reversed(opened):
+            os.close(fd)
+        raise
+
+
+def _revalidate_artifact_parent_chain(
+    root: Path,
+    root_identity: tuple[int, int],
+    components: tuple[str, ...],
+    expected_identities: list[tuple[int, int]],
+) -> None:
+    root_fd = _open_absolute_directory(root)
+    try:
+        root_info = os.fstat(root_fd)
+        if (root_info.st_dev, root_info.st_ino) != root_identity:
+            raise TraceError("selected run directory changed while handling artifacts")
+        opened, identities = _open_artifact_parent_chain(
+            root_fd,
+            components,
+            create=False,
+            directory_mode=0o755,
+        )
+        try:
+            if identities != expected_identities:
+                raise TraceError("artifact parent directory was replaced during access")
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+    finally:
+        os.close(root_fd)
+
+
+def secure_create_directory_beneath(path: Path, *, root: Path, mode: int = 0o755) -> Path:
+    """Create one directory beneath `root` after safely creating/checking its parents."""
+    root, parent_components, name = _artifact_target(Path(path), root)
+    root_fd = _open_absolute_directory(root)
+    root_info = os.fstat(root_fd)
+    root_identity = (root_info.st_dev, root_info.st_ino)
+    try:
+        opened, parent_identities = _open_artifact_parent_chain(
+            root_fd,
+            parent_components,
+            create=True,
+            directory_mode=mode,
+        )
+    except Exception:
+        os.close(root_fd)
+        raise
+    parent_fd = opened[-1]
+    child_fd: int | None = None
+    try:
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+        os.mkdir(name, mode, dir_fd=parent_fd)
+        child_fd = os.open(name, _secure_directory_flags(), dir_fd=parent_fd)
+        os.fchmod(child_fd, mode)
+        info = os.fstat(child_fd)
+        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != mode:
+            raise TraceError(f"created artifact directory has an unsafe type or mode: {path}")
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+        entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(entry.st_mode) or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino):
+            raise TraceError(f"artifact directory changed while being created: {path}")
+        os.fsync(parent_fd)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        raise TraceError(f"failed to create artifact directory safely: {path}: {exc}") from exc
+    finally:
+        if child_fd is not None:
+            os.close(child_fd)
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root_fd)
+    return Path(path)
+
+
+def secure_read_optional_bytes_beneath(path: Path, *, root: Path) -> bytes | None:
+    """Read an optional regular file beneath `root` without following path symlinks."""
+    root, parent_components, filename = _artifact_target(Path(path), root)
+    root_fd = _open_absolute_directory(root)
+    root_info = os.fstat(root_fd)
+    root_identity = (root_info.st_dev, root_info.st_ino)
+    try:
+        opened, parent_identities = _open_artifact_parent_chain(
+            root_fd,
+            parent_components,
+            create=False,
+            directory_mode=0o755,
+        )
+    except FileNotFoundError:
+        os.close(root_fd)
+        return None
+    except Exception:
+        os.close(root_fd)
+        raise
+
+    parent_fd = opened[-1]
+    file_fd: int | None = None
+    try:
+        try:
+            file_fd = os.open(
+                filename,
+                os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                dir_fd=parent_fd,
+            )
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise TraceError(f"cannot safely open artifact: {path}") from exc
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise TraceError(f"artifact is not a regular file: {path}")
+        chunks = []
+        while block := os.read(file_fd, 1024 * 1024):
+            chunks.append(block)
+        entry = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(entry.st_mode) or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino):
+            raise TraceError(f"artifact was replaced while being read: {path}")
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+        return b"".join(chunks)
+    except OSError as exc:
+        raise TraceError(f"failed to read artifact safely: {path}: {exc}") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root_fd)
+
+
+def secure_atomic_write_bytes_beneath(
+    path: Path,
+    payload: bytes,
+    *,
+    root: Path,
+    mode: int = 0o644,
+    replace: bool = False,
+    directory_mode: int = 0o755,
+) -> Path:
+    """Atomically publish a file beneath `root` without following parent symlinks."""
+    if os.link not in os.supports_dir_fd or os.rename not in os.supports_dir_fd:
+        raise TraceError("safe artifact publication requires descriptor-relative link and rename")
+    root, parent_components, filename = _artifact_target(Path(path), root)
+    root_fd = _open_absolute_directory(root)
+    root_info = os.fstat(root_fd)
+    root_identity = (root_info.st_dev, root_info.st_ino)
+    try:
+        opened, parent_identities = _open_artifact_parent_chain(
+            root_fd,
+            parent_components,
+            create=True,
+            directory_mode=directory_mode,
+        )
+    except Exception:
+        os.close(root_fd)
+        raise
+    parent_fd = opened[-1]
+    temporary_name = f".phase8-{secrets.token_hex(16)}.tmp"
+    file_fd: int | None = None
+    temporary_created = False
+    published = False
+    file_identity: tuple[int, int] | None = None
+    try:
+        file_fd = os.open(
+            temporary_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            mode,
+            dir_fd=parent_fd,
+        )
+        temporary_created = True
+        os.fchmod(file_fd, mode)
+        view = memoryview(payload)
+        while view:
+            written = os.write(file_fd, view)
+            if written <= 0:
+                raise TraceError(f"short write while creating artifact: {path}")
+            view = view[written:]
+        os.fsync(file_fd)
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != mode:
+            raise TraceError(f"artifact does not have the requested regular-file mode: {path}")
+        file_identity = (info.st_dev, info.st_ino)
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+
+        if replace:
+            try:
+                current = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                current = None
+            if current is not None and (stat.S_ISLNK(current.st_mode) or not stat.S_ISREG(current.st_mode)):
+                raise TraceError(f"refusing to replace non-regular artifact: {path}")
+            os.rename(temporary_name, filename, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            temporary_created = False
+        else:
+            try:
+                os.link(
+                    temporary_name,
+                    filename,
+                    src_dir_fd=parent_fd,
+                    dst_dir_fd=parent_fd,
+                    follow_symlinks=False,
+                )
+            except FileExistsError:
+                raise
+            os.unlink(temporary_name, dir_fd=parent_fd)
+            temporary_created = False
+        published = True
+        entry = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+        if (
+            stat.S_ISLNK(entry.st_mode)
+            or not stat.S_ISREG(entry.st_mode)
+            or (entry.st_dev, entry.st_ino) != file_identity
+        ):
+            raise TraceError(f"artifact entry changed while being published: {path}")
+        os.fsync(parent_fd)
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+    except Exception as exc:
+        if temporary_created:
+            try:
+                os.unlink(temporary_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        if published and not replace and file_identity is not None:
+            try:
+                entry = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+                if (entry.st_dev, entry.st_ino) == file_identity:
+                    os.unlink(filename, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        if isinstance(exc, (TraceError, FileExistsError)):
+            raise
+        raise TraceError(f"failed to publish artifact safely: {path}: {exc}") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root_fd)
+    return Path(path)
+
+
+def secure_append_bytes_beneath(
+    path: Path,
+    payload: bytes,
+    *,
+    root: Path,
+    mode: int = 0o600,
+    directory_mode: int = 0o755,
+) -> Path:
+    """Append to a regular file beneath `root` without following path symlinks."""
+    root, parent_components, filename = _artifact_target(Path(path), root)
+    root_fd = _open_absolute_directory(root)
+    root_info = os.fstat(root_fd)
+    root_identity = (root_info.st_dev, root_info.st_ino)
+    try:
+        opened, parent_identities = _open_artifact_parent_chain(
+            root_fd,
+            parent_components,
+            create=True,
+            directory_mode=directory_mode,
+        )
+    except Exception:
+        os.close(root_fd)
+        raise
+    parent_fd = opened[-1]
+    file_fd: int | None = None
+    try:
+        try:
+            file_fd = os.open(
+                filename,
+                os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                mode,
+                dir_fd=parent_fd,
+            )
+        except OSError as exc:
+            raise TraceError(f"cannot safely open append-only artifact: {path}") from exc
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise TraceError(f"append-only artifact is not a single-link regular file: {path}")
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+        os.fchmod(file_fd, mode)
+        if stat.S_IMODE(os.fstat(file_fd).st_mode) != mode:
+            raise TraceError(f"append-only artifact has an unsafe mode: {path}")
+        view = memoryview(payload)
+        while view:
+            written = os.write(file_fd, view)
+            if written <= 0:
+                raise TraceError(f"short append while writing artifact: {path}")
+            view = view[written:]
+        os.fsync(file_fd)
+        entry = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(entry.st_mode) or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino):
+            raise TraceError(f"append-only artifact was replaced while being written: {path}")
+        _revalidate_artifact_parent_chain(root, root_identity, parent_components, parent_identities)
+        os.fsync(parent_fd)
+    except OSError as exc:
+        raise TraceError(f"failed to append artifact safely: {path}: {exc}") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root_fd)
+    return Path(path)

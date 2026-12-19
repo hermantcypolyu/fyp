@@ -40,21 +40,24 @@ from analysis.phase8_evaluation import (  # noqa: E402
 from analysis.trace import (  # noqa: E402
     SCHEMA_VERSION,
     TraceError,
-    read_jsonl,
+    secure_append_bytes_beneath,
+    secure_atomic_write_bytes_beneath,
+    secure_create_directory_beneath,
+    secure_read_optional_bytes_beneath,
     secure_read_private_log_immutable,
     secure_write_private_log_immutable,
     validate_row,
-    write_jsonl,
 )
 from scripts.collect_baseline_rollouts import (  # noqa: E402
     BaselineConfig,
     RolloutOutcome,
-    _write_json_atomic,
     run_one_rollout,
 )
 from scripts.phase8_cpu_preflight import (  # noqa: E402
     CONFIG_PATH,
     MANIFEST_PATH,
+    PROVENANCE_SOURCE_PATHS,
+    Phase8ProtocolError,
     heldout_seal_ok,
     verify_manifest,
 )
@@ -66,6 +69,7 @@ VLLM_VERSION = "0.6.1.post2"
 RUN_ID = PHASE8_RUN_ID
 CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
 CHECKPOINT_ID_LORA = "phase7-one-step-lora"
+GPU0_INFERENCE_AUTHORIZATION_GRANTED = False
 
 
 class Phase8ExecutionError(RuntimeError):
@@ -92,6 +96,7 @@ def output_root_for_run_id(run_id: str) -> Path:
 def _build_run_identity(
     run_id: str,
     manifest_sha: str,
+    evaluation_inputs_sha256: str,
     checkpoint_sha: str,
     provenance: dict[str, Any],
     context_policy_sha256: str,
@@ -105,6 +110,7 @@ def _build_run_identity(
         "evaluator_git_commit": str(provenance.get("git_commit", "")),
         "evaluator_source_sha256": source_sha,
         "validation_manifest_sha256": manifest_sha,
+        "evaluation_inputs_sha256": evaluation_inputs_sha256,
         "base_model_revision": BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": checkpoint_sha,
         "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
@@ -113,6 +119,7 @@ def _build_run_identity(
     if (
         re.fullmatch(r"[0-9a-f]{40}", identity["evaluator_git_commit"]) is None
         or re.fullmatch(r"[0-9a-f]{64}", manifest_sha) is None
+        or re.fullmatch(r"[0-9a-f]{64}", evaluation_inputs_sha256) is None
         or re.fullmatch(r"[0-9a-f]{64}", checkpoint_sha) is None
         or re.fullmatch(r"[0-9a-f]{64}", context_policy_sha256) is None
     ):
@@ -131,6 +138,13 @@ class Phase8NativeVLLMAdapter(NativeVLLMAdapter):
     def create_chat_completion(self, **kwargs: Any) -> Any:
         with self._torch.inference_mode():
             return super().create_chat_completion(**kwargs)
+
+
+def _require_gpu0_inference_authorization() -> None:
+    if not GPU0_INFERENCE_AUTHORIZATION_GRANTED:
+        raise Phase8ExecutionError(
+            "GPU 0 inference remains blocked pending separate authorization; --execute-inference is not authorization"
+        )
 
 
 def _git_status_clean() -> None:
@@ -157,29 +171,9 @@ def _execution_provenance() -> dict[str, Any]:
     )
     if result.returncode:
         raise Phase8ExecutionError(f"cannot identify evaluator Git commit: {result.stderr.strip()}")
-    source_paths = (
-        "scripts/evaluate_phase8.py",
-        "scripts/collect_baseline_rollouts.py",
-        "scripts/phase8_cpu_preflight.py",
-        "scripts/check_heldout_seal.py",
-        "training/vllm_adapter.py",
-        "analysis/phase8_evaluation.py",
-        "analysis/context_budget.py",
-        "analysis/sampling_seeds.py",
-        "analysis/trace.py",
-        "analysis/trace_schema.json",
-        "benchmark/tools/task_loader.py",
-        "envs/coding_env/session.py",
-        "envs/coding_env/sandbox.py",
-        "envs/coding_env/tools.py",
-        "envs/coding_env/verifier.py",
-        "rewards/compose.py",
-        "configs/eval/baseline_phase6.yaml",
-        PHASE8_CONTEXT_POLICY_RELATIVE,
-    )
     return {
         "git_commit": result.stdout.strip(),
-        "source_sha256": {path: sha256_file(REPO_ROOT / path) for path in source_paths},
+        "source_sha256": {path: sha256_file(REPO_ROOT / path) for path in PROVENANCE_SOURCE_PATHS},
     }
 
 
@@ -406,6 +400,7 @@ def _freeze_engine_model(engine: Any) -> None:
 
 
 def _load_engine(manifest: dict[str, Any], paths: dict[str, Path]) -> tuple[Any, Any, Any]:
+    _require_gpu0_inference_authorization()
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest
 
@@ -444,11 +439,68 @@ def _make_adapter(engine: Any, sampling_params: Any, arm: str, adapter_request: 
 
 
 def _pair_key(task_id: str, rollout_index: int) -> str:
+    if re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", task_id) is None or rollout_index < 0:
+        raise Phase8ExecutionError("invalid task/rollout identity for Phase 8 artifact path")
     return f"{task_id}__r{rollout_index:02d}"
 
 
 def _attempt_id(run_id: str, task_id: str, index: int) -> str:
     return f"{run_id}__{task_id}__r{index:02d}"
+
+
+def _parse_jsonl_bytes(payload: bytes, path: Path) -> list[dict[str, Any]]:
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise TraceError(f"{path}: public trace is not UTF-8") from exc
+    rows = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise TraceError(f"{path}:{number}: not valid JSON - {exc}") from exc
+        if not isinstance(row, dict):
+            raise TraceError(f"{path}:{number}: public trace rows must be JSON objects")
+        rows.append(row)
+    return rows
+
+
+def _public_trace_row_count(run_dir: Path, arm: str) -> int:
+    path = run_dir / arm / "rollouts.jsonl"
+    try:
+        content = secure_read_optional_bytes_beneath(path, root=run_dir)
+    except TraceError as exc:
+        raise Phase8ExecutionError(f"public trace path is unsafe: {path}") from exc
+    return 0 if content is None else len(_parse_jsonl_bytes(content, path))
+
+
+def _read_run_json(path: Path, run_dir: Path) -> dict[str, Any]:
+    try:
+        content = secure_read_optional_bytes_beneath(path, root=run_dir)
+    except TraceError as exc:
+        raise Phase8ExecutionError(f"run artifact path is unsafe: {path}") from exc
+    if content is None:
+        raise Phase8ExecutionError(f"run artifact is missing: {path}")
+    try:
+        value = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Phase8ExecutionError(f"run artifact is invalid JSON: {path}") from exc
+    if not isinstance(value, dict):
+        raise Phase8ExecutionError(f"run artifact must be a JSON object: {path}")
+    return value
+
+
+def _write_run_json_atomic(
+    run_dir: Path,
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    replace: bool = False,
+) -> Path:
+    content = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    return secure_atomic_write_bytes_beneath(path, content, root=run_dir, mode=0o644, replace=replace)
 
 
 def _public_prompt_observations(evidence: Any) -> list[dict[str, Any]]:
@@ -459,14 +511,14 @@ def _public_prompt_observations(evidence: Any) -> list[dict[str, Any]]:
         "turn_index",
         "phase",
         "prompt_sha256",
-        "rendered_prompt_sha256",
+        "runtime_rendered_prompt_sha256",
         "prompt_tokens",
         "prompt_token_ids_sha256",
         "returned_prompt_token_ids_sha256",
         "original_prompt_sha256",
         "compacted_prompt_sha256",
-        "original_rendered_prompt_sha256",
-        "compacted_rendered_prompt_sha256",
+        "runtime_original_rendered_prompt_sha256",
+        "runtime_compacted_rendered_prompt_sha256",
         "within_budget",
     }
     return [{key: value for key, value in item.items() if key in public_fields} for item in observations]
@@ -496,10 +548,10 @@ def _validate_private_prompt_observations(evidence: dict[str, Any]) -> list[dict
             or observation.get("prompt_token_ids_sha256") != token_sha
             or observation.get("returned_prompt_token_ids_sha256") != token_sha
             or observation.get("prompt_sha256") != token_sha
-            or not isinstance(observation.get("rendered_prompt_sha256"), str)
-            or re.fullmatch(r"[0-9a-f]{64}", observation["rendered_prompt_sha256"]) is None
+            or not isinstance(observation.get("runtime_rendered_prompt_sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", observation["runtime_rendered_prompt_sha256"]) is None
         ):
-            raise Phase8ExecutionError("private prompt ID/rendered hash evidence is inconsistent")
+            raise Phase8ExecutionError("private prompt ID/runtime telemetry evidence is inconsistent")
     if not generation_count:
         raise Phase8ExecutionError("completed attempt has no exact generation prompt evidence")
     return _public_prompt_observations(evidence)
@@ -540,6 +592,7 @@ def _load_complete_pairs(
     run_id: str,
     manifest_sha: str,
     context_policy_sha256: str | None = None,
+    evaluation_inputs_sha256: str | None = None,
     *,
     resume: bool,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
@@ -562,18 +615,30 @@ def _load_complete_pairs(
         context_policy_sha256 = sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE)
     if sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE) != context_policy_sha256:
         raise Phase8ExecutionError("active Phase 8 context policy changed after manifest freeze")
+    if not isinstance(evaluation_inputs_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", evaluation_inputs_sha256) is None:
+        raise Phase8ExecutionError("evaluation-input fingerprint is missing or malformed")
     identity, identity_sha = _build_run_identity(
         run_id,
         manifest_sha,
+        evaluation_inputs_sha256,
         checkpoint_sha,
         provenance,
         context_policy_sha256,
     )
     meta_path = run_dir / "run_manifest.json"
     if resume:
-        if not meta_path.is_file() or meta_path.is_symlink():
+        try:
+            metadata_bytes = secure_read_optional_bytes_beneath(meta_path, root=run_dir)
+        except TraceError as exc:
+            raise Phase8ExecutionError(f"run manifest path is unsafe: {meta_path}") from exc
+        if metadata_bytes is None:
             raise Phase8ExecutionError("--resume requested but no Phase 8 run manifest exists")
-        saved = json.loads(meta_path.read_text(encoding="utf-8"))
+        try:
+            saved = json.loads(metadata_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise Phase8ExecutionError(f"run manifest is invalid JSON: {meta_path}") from exc
+        if not isinstance(saved, dict):
+            raise Phase8ExecutionError("saved run manifest must be a JSON object")
         saved_identity = saved.get("run_identity")
         if (
             saved.get("run_id") != run_id
@@ -583,6 +648,8 @@ def _load_complete_pairs(
             raise Phase8ExecutionError("saved artifacts lack or belong to a different run identity")
         if saved.get("validation_manifest_sha256") != manifest_sha:
             raise Phase8ExecutionError("existing run artifacts use a different validation manifest")
+        if saved.get("evaluation_inputs_sha256") != evaluation_inputs_sha256:
+            raise Phase8ExecutionError("existing run artifacts use different evaluation inputs")
         if (
             saved.get("evaluator_git_commit") != provenance["git_commit"]
             or saved.get("execution_source_sha256") != provenance["source_sha256"]
@@ -603,16 +670,20 @@ def _load_complete_pairs(
             raise Phase8ExecutionError("saved run identity digest or bound provenance does not match")
     else:
         try:
-            run_dir.mkdir(parents=True)
+            secure_create_directory_beneath(run_dir, root=REPO_ROOT)
         except FileExistsError as exc:
             raise Phase8ExecutionError(f"new run output appeared concurrently: {run_dir}") from exc
-        _write_json_atomic(
+        except TraceError as exc:
+            raise Phase8ExecutionError(f"cannot safely create run output directory: {run_dir}") from exc
+        _write_run_json_atomic(
+            run_dir,
             meta_path,
             {
                 "run_id": run_id,
                 "run_identity": identity,
                 "run_identity_sha256": identity_sha,
                 "validation_manifest_sha256": manifest_sha,
+                "evaluation_inputs_sha256": evaluation_inputs_sha256,
                 "base_model": BASE_MODEL_NAME,
                 "base_revision": BASE_MODEL_REVISION,
                 "adapter_checkpoint_id": CHECKPOINT_ID_LORA,
@@ -626,18 +697,23 @@ def _load_complete_pairs(
             },
         )
     if not resume:
-        pairs_dir.mkdir()
+        try:
+            secure_create_directory_beneath(pairs_dir, root=run_dir)
+        except FileExistsError as exc:
+            raise Phase8ExecutionError(f"new run pair directory appeared concurrently: {pairs_dir}") from exc
+        except TraceError as exc:
+            raise Phase8ExecutionError(f"cannot safely create pair directory: {pairs_dir}") from exc
 
     failures_path = run_dir / "infrastructure_failures.jsonl"
-    if failures_path.is_symlink():
-        raise Phase8ExecutionError(f"refusing symlinked infrastructure failure log: {failures_path}")
-    if failures_path.is_file() and failures_path.stat().st_size:
+    try:
+        failure_bytes = secure_read_optional_bytes_beneath(failures_path, root=run_dir)
+    except TraceError as exc:
+        raise Phase8ExecutionError(f"infrastructure failure log path is unsafe: {failures_path}") from exc
+    if failure_bytes:
         raise Phase8ExecutionError("run already has infrastructure-invalid rows; do not retry or analyse")
     existing: dict[str, dict[str, Any]] = {}
     for path in sorted(pairs_dir.glob("*.json")):
-        if path.is_symlink():
-            raise Phase8ExecutionError(f"refusing symlinked pair artifact: {path}")
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = _read_run_json(path, run_dir)
         key = _pair_key(str(payload.get("task_id", "")), int(payload.get("rollout_index", -1)))
         if (
             path.name != f"{key}.json"
@@ -665,9 +741,7 @@ def _load_complete_pairs(
         raise Phase8ExecutionError(f"refusing symlinked attempts directory: {attempts_dir}")
     if attempts_dir.is_dir():
         for path in sorted(attempts_dir.glob("*/*.json")):
-            if path.is_symlink():
-                raise Phase8ExecutionError(f"refusing symlinked attempt artifact: {path}")
-            record = json.loads(path.read_text(encoding="utf-8"))
+            record = _read_run_json(path, run_dir)
             if record.get("run_id") != run_id or record.get("validation_manifest_sha256") != manifest_sha:
                 raise Phase8ExecutionError(f"attempt artifact run identity/manifest mismatch: {path}")
             if (
@@ -744,19 +818,12 @@ def _load_complete_pairs(
 
 
 def _write_pair(run_dir: Path, payload: dict[str, Any]) -> Path:
-    pairs_dir = run_dir / "pairs"
-    pairs_dir.mkdir(parents=True, exist_ok=True)
-    path = pairs_dir / f"{_pair_key(payload['task_id'], payload['rollout_index'])}.json"
-    if path.exists():
-        raise Phase8ExecutionError(f"refusing to overwrite existing pair artifact: {path}")
-    tmp = path.with_suffix(".json.tmp")
-    with tmp.open("x", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
-    return path
+    path = run_dir / "pairs" / f"{_pair_key(payload['task_id'], payload['rollout_index'])}.json"
+    content = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        return secure_atomic_write_bytes_beneath(path, content, root=run_dir, mode=0o644, replace=False)
+    except FileExistsError as exc:
+        raise Phase8ExecutionError(f"refusing to overwrite existing pair artifact: {path}") from exc
 
 
 def _write_attempt(
@@ -776,10 +843,6 @@ def _write_attempt(
 ) -> Path:
     attempts_dir = run_dir / "attempts"
     path = attempts_dir / _pair_key(task_id, index) / f"{arm}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        raise Phase8ExecutionError(f"refusing to overwrite immutable attempt artifact: {path}")
-    tmp = path.with_suffix(".json.tmp")
     record = {
         "run_id": run_id,
         "attempt_id": _attempt_id(run_id, task_id, index),
@@ -796,13 +859,18 @@ def _write_attempt(
         "prompt_observations": prompt_observations,
         "trace_row": row,
     }
-    with tmp.open("x", encoding="utf-8") as handle:
-        json.dump(record, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
-    return path
+    content = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        return secure_atomic_write_bytes_beneath(
+            path,
+            content,
+            root=run_dir,
+            mode=0o600,
+            replace=False,
+            directory_mode=0o700,
+        )
+    except FileExistsError as exc:
+        raise Phase8ExecutionError(f"refusing to overwrite immutable attempt artifact: {path}") from exc
 
 
 def _rebuild_public_traces(run_dir: Path, attempts: dict[str, dict[str, dict[str, Any]]]) -> None:
@@ -813,23 +881,19 @@ def _rebuild_public_traces(run_dir: Path, attempts: dict[str, dict[str, dict[str
             if (record := arm_attempts.get(arm)) is not None
         ]
         path = run_dir / arm / "rollouts.jsonl"
-        if path.parent.is_symlink():
-            raise Phase8ExecutionError(f"refusing symlinked public trace directory: {path.parent}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(".rollouts.jsonl.tmp")
-        if path.is_symlink():
-            raise Phase8ExecutionError(f"refusing to replace symlinked public trace: {path}")
-        if tmp.exists():
-            raise Phase8ExecutionError(f"stale public trace temporary file exists: {tmp}")
-        if path.is_file():
-            previous_rows = list(read_jsonl(path))
+        try:
+            previous_bytes = secure_read_optional_bytes_beneath(path, root=run_dir)
+        except TraceError as exc:
+            raise Phase8ExecutionError(f"public trace path is unsafe: {path}") from exc
+        if previous_bytes is not None:
+            previous_rows = _parse_jsonl_bytes(previous_bytes, path)
             if len(previous_rows) > len(rows) or previous_rows != rows[: len(previous_rows)]:
                 raise Phase8ExecutionError(f"public trace disagrees with immutable attempts: {path}")
             log.info("Verified existing public trace prefix before rebuilding %s", path)
-        write_jsonl(rows, tmp)
-        with tmp.open("rb") as handle:
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        for row in rows:
+            validate_row(row)
+        content = "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows).encode("utf-8")
+        secure_atomic_write_bytes_beneath(path, content, root=run_dir, mode=0o644, replace=True)
 
 
 def _persist_failure(
@@ -846,7 +910,6 @@ def _persist_failure(
     private_context_sha256: str,
 ) -> None:
     failure_path = run_dir / "infrastructure_failures.jsonl"
-    failure_path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "run_id": run_id,
         "attempt_id": _attempt_id(run_id, task_id, index),
@@ -864,10 +927,8 @@ def _persist_failure(
         "infrastructure_failure": outcome.infrastructure_failure,
         "trace_row": outcome.row,
     }
-    with failure_path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, sort_keys=True) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    content = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    secure_append_bytes_beneath(failure_path, content, root=run_dir, mode=0o600)
 
 
 def _check_row_identity(row: dict[str, Any], run_id: str, arm: str, task_id: str, index: int, seed: int) -> None:
@@ -918,12 +979,18 @@ def run_evaluation(
     run_id: str = RUN_ID,
 ) -> dict[str, Any]:
     run_id = validate_run_id(run_id)
+    if not resume:
+        _require_gpu0_inference_authorization()
     if (
         manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
         or manifest.get("manifest_version") != 3
         or manifest.get("run_id") != run_id
     ):
         raise Phase8ExecutionError("Phase 8 v3 refuses v2 or unversioned validation evidence")
+    try:
+        verify_manifest(manifest)
+    except Phase8ProtocolError as exc:
+        raise Phase8ExecutionError(f"validation manifest or evaluation inputs are invalid: {exc}") from exc
     context_policy = manifest.get("context_policy")
     if (
         not isinstance(context_policy, dict)
@@ -937,6 +1004,10 @@ def run_evaluation(
         or sha256_file(REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE) != context_policy_sha256
     ):
         raise Phase8ExecutionError("Phase 8 v3 context-policy hash does not match the frozen policy file")
+    evaluation_inputs = manifest.get("evaluation_inputs")
+    evaluation_inputs_sha256 = evaluation_inputs.get("sha256") if isinstance(evaluation_inputs, dict) else None
+    if not isinstance(evaluation_inputs_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", evaluation_inputs_sha256) is None:
+        raise Phase8ExecutionError("Phase 8 v3 evaluation-input fingerprint is missing or malformed")
     manifest_sha = sha256_file(MANIFEST_PATH)
     run_dir = output_root_for_run_id(run_id)
     pairs, attempts = _load_complete_pairs(
@@ -944,6 +1015,7 @@ def run_evaluation(
         run_id,
         manifest_sha,
         context_policy_sha256,
+        evaluation_inputs_sha256,
         resume=resume,
     )
 
@@ -1025,6 +1097,7 @@ def run_evaluation(
     ]
     task_ids = sorted({str(entry["task_id"]) for entry in missing_schedule})
     if task_ids:
+        _require_gpu0_inference_authorization()
         from envs.coding_env.session import find_task
 
         # Resolve all selected train tasks and tokenizer data before loading the model.
@@ -1185,12 +1258,7 @@ def run_evaluation(
         "context_policy_sha256": context_policy_sha256,
         "planned_pair_count": len(target_schedule),
         "completed_pair_count": len(complete_pairs),
-        "arm_rows": {
-            arm: len(list(read_jsonl(run_dir / arm / "rollouts.jsonl")))
-            if (run_dir / arm / "rollouts.jsonl").is_file()
-            else 0
-            for arm in ("base_3b", "phase7_lora_3b")
-        },
+        "arm_rows": {arm: _public_trace_row_count(run_dir, arm) for arm in ("base_3b", "phase7_lora_3b")},
         "checkpoint_sha256_after": after_checkpoint_hash,
         "inference_only": True,
         "heldout_enabled": False,
@@ -1237,9 +1305,19 @@ def run_evaluation(
         }
         analysis["safety_gate_rates"] = {arm: gate_counts[arm] / len(ordered_pairs) for arm in gate_counts}
         analysis["safety_gate_rates_require_protocol_review"] = True
-        _write_json_atomic(run_dir / "paired_analysis.json", analysis)
+        _write_run_json_atomic(
+            run_dir,
+            run_dir / "paired_analysis.json",
+            analysis,
+            replace=True,
+        )
         summary["paired_analysis_path"] = str(run_dir / "paired_analysis.json")
-    _write_json_atomic(run_dir / "evaluation_progress.json", summary)
+    _write_run_json_atomic(
+        run_dir,
+        run_dir / "evaluation_progress.json",
+        summary,
+        replace=True,
+    )
     return summary
 
 
@@ -1255,7 +1333,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--execute-inference",
         action="store_true",
-        help="explicitly authorize loading the 3B model and executing scheduled rollouts",
+        help="request inference execution (still blocked until separate GPU authorization is granted)",
     )
     parser.add_argument("--require-clean-git", action="store_true")
     parser.add_argument("--pair-limit", type=int, default=None, help="execute a prefix of the frozen pair schedule")
@@ -1271,6 +1349,8 @@ def main() -> int:
         raise Phase8ExecutionError("--preflight-only and --execute-inference are mutually exclusive")
     if not args.preflight_only and not args.execute_inference:
         raise Phase8ExecutionError("GPU inference requires explicit --execute-inference authorization")
+    if args.execute_inference:
+        _require_gpu0_inference_authorization()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     if args.require_clean_git:
