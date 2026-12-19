@@ -2,10 +2,10 @@
 
 ## Status
 
-**Phase 8A CPU infrastructure and the Phase 8 paired execution engine are implemented.**
-The execution engine has not been run on GPU. This is not Phase 8B preflight
-approval or Phase 8C evaluation readiness: no GPU inference or performance
-measurement has been performed.
+**The Phase 8 paired execution engine is implemented; one matched pair has run.**
+The first pair is valid but does not constitute a complete evaluation. Resume of
+that run is currently blocked by the execution-source provenance guard. No
+performance conclusion or Phase 8 readiness claim is supported.
 
 ## Verified repository facts
 
@@ -16,6 +16,11 @@ measurement has been performed.
   `697671afc1b5d72e24adb1a27e4c1a324c98dbc5cd2c23d63f879f53fe2207c6`.
 - The Phase 7 adapter checkpoint tree SHA-256 was verified as
   `073e609435a14d7edcd53974028714b61dd5eb4f63398d1fd0376a5d1e3b388b`.
+- The first Phase 8 pair artifact records task `bugfix_dotenv_bom_prefix`,
+  rollout index `0`, matched seed `512408944`, reward `-1.0` in each arm, and
+  no infrastructure failure. The frozen validation manifest contains 200 pairs.
+- The pair spans 38.14618 seconds from the base row start to the LoRA row finish;
+  that single observation is only a rough runtime basis.
 - The pinned Phase 7 training task was
   `bugfix_offbyone_pagination`; it is excluded from the frozen 25-task validation
   allowlist.
@@ -55,7 +60,9 @@ written immutably before pair artifacts. Infrastructure-invalid attempts stop
 the run and cannot be resumed or analysed as rewards. A one-pair execution can
 be continued with `--resume` into the frozen full schedule. The run manifest
 pins the execution commit and source hashes; resume refuses artifacts produced
-by different evaluator/harness code.
+by different evaluator/harness code. Public `rollouts.jsonl` projections are
+rebuilt only after their existing rows are verified as a prefix of immutable
+attempts; a mismatch, symlink, or stale temporary file fails closed.
 
 CPU regression coverage checks base-vs-LoRA request routing and identical
 sampling, inference-mode wrapping, held-out path denial, per-episode session
@@ -89,6 +96,9 @@ inference.
 - Extended CPU compatibility suite: `45 passed`, including the Phase 8
   protocol/analysis, execution-engine, native vLLM adapter, and Phase 6
   collector regression tests
+- Resume-audit Phase 8 tests: `23 passed`, including completed-pair reuse,
+  invalid/incomplete artifacts, frozen seed/provenance mismatch, duplicate pair
+  identity, and public-trace overwrite protection
 - Full repository CPU suite: new/Phase 8 tests passed; 6 pre-existing historical
   artifact failures remained in the checkout:
   - 2 historical rollout progress-data failures
@@ -99,14 +109,16 @@ inference.
 
 ## Remaining blockers
 
-- Fresh GPU base-vs-LoRA rollouts have not been generated.
-- Phase 8B host preflight and Phase 8C execution remain unauthorized.
-- The new code and report must be committed before the clean-tree GPU preflight
-  command can succeed.
+- 199 of 200 matched pairs remain.
+- The saved run manifest pins commit `c7fd8e5d513889d3fbad48d97e94284ec50cba71`.
+  The current evaluator source hash differs at `scripts/evaluate_phase8.py`.
+  The CLI will reject resume; committing the changed source would also change
+  the pinned execution commit. Do not bypass these checks or edit the existing
+  results. Continuation requires an explicitly approved provenance-safe plan.
 - GPU 0 visibility, local vLLM version, and model-load compatibility are not
-  verified by the CPU tests or CPU manifest preflight.
+  re-verified in this audit.
 - Held-out evaluation remains sealed and must not be run during Phase 8A.
-- No Phase 8 performance result or improvement claim exists.
+- No complete Phase 8 result or improvement claim exists.
 
 ## Exact next GPU 0 preflight command
 
@@ -119,25 +131,10 @@ CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   uv run python scripts/evaluate_phase8.py --preflight-only --require-clean-git
 ```
 
-## Future inference commands (not authorized or executed here)
+## Resume command status
 
-After separate GPU-inference authorization and a successful preflight, execute
-the first matched train-only pair. This is a real inference command:
-
-```bash
-cd /home/hermanyeung/fyp-phase7-tracked && \
-CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-  uv run python scripts/evaluate_phase8.py --execute-inference --pair-limit 1 --require-clean-git
-```
-
-If that pair is valid, continue the same immutable run without resampling it:
-
-```bash
-cd /home/hermanyeung/fyp-phase7-tracked && \
-CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-  uv run python scripts/evaluate_phase8.py --execute-inference --resume --require-clean-git
-```
-
-Neither command has been run. A one-pair smoke test is not a final Phase 8
-result; the evaluator only writes paired statistical analysis after all 200
-scheduled pairs are complete.
+**There is no safe command to resume the existing run in the current state.**
+The standard full-run command would be
+`scripts/evaluate_phase8.py --execute-inference --resume --require-clean-git`,
+but the clean-tree and execution-source provenance guards must reject it.
+Do not run it or alter the saved manifest/results to force continuation.

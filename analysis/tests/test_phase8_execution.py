@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
-from analysis.trace import Timer, build_row
+from analysis.trace import Timer, build_row, write_jsonl
 from scripts import collect_baseline_rollouts as collector
 from scripts import evaluate_phase8 as evaluator
 
@@ -46,6 +47,105 @@ class FakeEngine:
         completion = SimpleNamespace(text="completed", token_ids=[1])
         request_output = SimpleNamespace(prompt_token_ids=[2], outputs=[completion])
         return [request_output]
+
+
+def _trace_row(task_id: str, arm: str, index: int, seed: int) -> dict:
+    task = SimpleNamespace(
+        id=task_id,
+        split="train",
+        category="bug_fix",
+        difficulty="easy",
+        n_tests=1,
+        data={"constraints": {}, "provenance": {}},
+    )
+    result = SimpleNamespace(
+        reward=-1.0,
+        pass_fraction=0.0,
+        passed=0,
+        collected=1,
+        floor_tests=0,
+        gates=[],
+        submitted=False,
+    )
+    return build_row(
+        run_id=evaluator.RUN_ID,
+        rollout_id=f"{task_id}-r{index:02d}",
+        task=task,
+        result=result,
+        tool_calls=[],
+        timer=Timer.start(),
+        model=evaluator.BASE_MODEL_NAME,
+        checkpoint_id=evaluator.CHECKPOINT_ID_BASE if arm == "base_3b" else evaluator.CHECKPOINT_ID_LORA,
+        random_seed=seed,
+        base_seed=42,
+        sampling_seed=seed,
+        sampling_seed_derivation="sha256_u32_v1",
+        rollout_index=index,
+        seed_policy="per_rollout",
+        prompt_config_version="baseline_phase6_v1",
+        transport="direct",
+        token_usage={"prompt": 1, "completion": 1, "total": 2},
+        turns_used=0,
+    )
+
+
+def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
+    run_dir = tmp_path / "run"
+    pair_dir = run_dir / "pairs"
+    attempt_dir = run_dir / "attempts" / "task-a__r00"
+    pair_dir.mkdir(parents=True)
+    attempt_dir.mkdir(parents=True)
+    manifest_path = tmp_path / "validation_manifest.json"
+    manifest_path.write_text('{"frozen": true}\n', encoding="utf-8")
+    manifest_sha = evaluator.sha256_file(manifest_path)
+    checkpoint_sha = "frozen-checkpoint-sha"
+    provenance = {"git_commit": "frozen-commit", "source_sha256": {"evaluator": "frozen-source-sha"}}
+    monkeypatch.setattr(evaluator, "MANIFEST_PATH", manifest_path)
+    monkeypatch.setattr(evaluator, "OUTPUT_ROOT", run_dir)
+    monkeypatch.setattr(evaluator, "_execution_provenance", lambda: provenance)
+    monkeypatch.setattr(
+        evaluator,
+        "verify_phase7_artifacts",
+        lambda _root: {"checkpoint_sha256": checkpoint_sha},
+    )
+    base_row = _trace_row("task-a", "base_3b", 0, 123)
+    lora_row = _trace_row("task-a", "phase7_lora_3b", 0, 123)
+    arms = {"base_3b": base_row, "phase7_lora_3b": lora_row}
+    pair = {
+        "task_id": "task-a",
+        "rollout_index": 0,
+        "sampling_seed": 123,
+        "validation_manifest_sha256": manifest_sha,
+        "status": pair_status,
+        **arms,
+    }
+    (pair_dir / "task-a__r00.json").write_text(json.dumps(pair), encoding="utf-8")
+    for arm, row in arms.items():
+        record = {
+            "task_id": "task-a",
+            "rollout_index": 0,
+            "sampling_seed": 123,
+            "arm": arm,
+            "status": "complete",
+            "validation_manifest_sha256": manifest_sha,
+            "trace_row": row,
+        }
+        (attempt_dir / f"{arm}.json").write_text(json.dumps(record), encoding="utf-8")
+        trace_path = run_dir / arm / "rollouts.jsonl"
+        write_jsonl([row], trace_path)
+    metadata = {
+        "validation_manifest_sha256": manifest_sha,
+        "base_model": evaluator.BASE_MODEL_NAME,
+        "base_revision": evaluator.BASE_MODEL_REVISION,
+        "adapter_checkpoint_id": evaluator.CHECKPOINT_ID_LORA,
+        "adapter_sha256": checkpoint_sha,
+        "arms": ["base_3b", "phase7_lora_3b"],
+        "inference_only": True,
+        "evaluator_git_commit": provenance["git_commit"],
+        "execution_source_sha256": provenance["source_sha256"],
+    }
+    (run_dir / "run_manifest.json").write_text(json.dumps(metadata), encoding="utf-8")
+    return run_dir, manifest_sha, checkpoint_sha, provenance, arms
 
 
 def test_dual_arm_routing_shares_sampling_and_uses_inference_mode():
@@ -91,43 +191,7 @@ def test_heldout_path_denial_normalizes_absolute_and_traversal_paths():
 
 
 def test_trace_identity_uses_v3_fields_without_extending_public_schema():
-    task = SimpleNamespace(
-        id="task-a",
-        split="train",
-        category="bug_fix",
-        difficulty="easy",
-        n_tests=1,
-        data={"constraints": {}, "provenance": {}},
-    )
-    result = SimpleNamespace(
-        reward=0.0,
-        pass_fraction=0.0,
-        passed=0,
-        collected=1,
-        floor_tests=0,
-        gates=[],
-        submitted=False,
-    )
-    row = build_row(
-        run_id="phase8-test",
-        rollout_id="task-a-r00",
-        task=task,
-        result=result,
-        tool_calls=[],
-        timer=Timer.start(),
-        model=evaluator.BASE_MODEL_NAME,
-        checkpoint_id="phase7-one-step-lora",
-        random_seed=123,
-        base_seed=42,
-        sampling_seed=123,
-        sampling_seed_derivation="sha256_u32_v1",
-        rollout_index=0,
-        seed_policy="per_rollout",
-        prompt_config_version="baseline_phase6_v1",
-        transport="direct",
-        token_usage={"prompt": 1, "completion": 1, "total": 2},
-        turns_used=0,
-    )
+    row = _trace_row("task-a", "phase7_lora_3b", 0, 123)
 
     evaluator._check_row_identity(row, "phase7_lora_3b", "task-a", 0, 123)
     assert "model_revision" not in row["agent"]
@@ -217,3 +281,129 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
         serialized = json.dumps(client.calls)
         assert "SECRET_HIDDEN_VERIFIER_OUTPUT" not in serialized
         assert "VISIBLE_TOOL_OUTPUT" in json.dumps(client.calls[1])
+
+
+def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatch, tmp_path):
+    run_dir, manifest_sha, checkpoint_sha, _provenance, rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    before_public = {arm: (run_dir / arm / "rollouts.jsonl").read_bytes() for arm in ("base_3b", "phase7_lora_3b")}
+    monkeypatch.setattr(evaluator, "sha256_tree", lambda _path: checkpoint_sha)
+    monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("completed pair reran"))
+    monkeypatch.setattr(evaluator, "_load_engine", lambda *_args: pytest.fail("resume loaded a model"))
+    manifest = {
+        "seed_schedule": [
+            {"task_id": "task-a", "rollout_index": 0, "sampling_seed": 123},
+            {"task_id": "task-a", "rollout_index": 1, "sampling_seed": 456},
+        ],
+        "adapter": {"sha256": checkpoint_sha},
+    }
+
+    summary = evaluator.run_evaluation(
+        manifest,
+        {"adapter": tmp_path / "adapter"},
+        pair_limit=1,
+        resume=True,
+    )
+
+    assert manifest_sha == summary["validation_manifest_sha256"]
+    assert summary["planned_pair_count"] == summary["completed_pair_count"] == 1
+    assert summary["final_effect_available"] is False
+    assert rows["base_3b"]["agent"]["sampling_seed"] == rows["phase7_lora_3b"]["agent"]["sampling_seed"]
+    assert all((run_dir / arm / "rollouts.jsonl").read_bytes() == before_public[arm] for arm in before_public)
+
+
+def test_incomplete_pair_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
+    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch, pair_status="incomplete"
+    )
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="incomplete pair artifact"):
+        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+
+
+def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
+    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    attempt_path = run_dir / "attempts" / "task-a__r00" / "base_3b.json"
+    attempt = json.loads(attempt_path.read_text(encoding="utf-8"))
+    attempt["trace_row"]["termination_reason"] = "infrastructure_error"
+    attempt["trace_row"]["infrastructure_failure"] = {"error_type": "test"}
+    attempt_path.write_text(json.dumps(attempt), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="invalid attempt artifact"):
+        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("validation_manifest_sha256", "different-manifest", "different validation manifest"),
+        ("base_revision", "different-revision", "arm/checkpoint identity"),
+        ("adapter_sha256", "different-checkpoint", "arm/checkpoint identity"),
+    ],
+)
+def test_resume_rejects_changed_manifest_revision_or_checkpoint(monkeypatch, tmp_path, field, value, message):
+    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    metadata_path = run_dir / "run_manifest.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata[field] = value
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match=message):
+        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+
+
+def test_resume_rejects_changed_execution_source_hash(monkeypatch, tmp_path):
+    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    metadata_path = run_dir / "run_manifest.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["execution_source_sha256"] = {"evaluator": "changed-source"}
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="different evaluator code provenance"):
+        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+
+
+def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch, tmp_path):
+    run_dir, manifest_sha, checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    monkeypatch.setattr(evaluator, "sha256_tree", lambda _path: checkpoint_sha)
+    monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("seed mismatch ran inference"))
+    manifest = {
+        "seed_schedule": [{"task_id": "task-a", "rollout_index": 0, "sampling_seed": 999}],
+        "adapter": {"sha256": checkpoint_sha},
+    }
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="pair seed disagrees"):
+        evaluator.run_evaluation(
+            manifest,
+            {"adapter": tmp_path / "adapter"},
+            pair_limit=1,
+            resume=True,
+        )
+
+
+def test_public_trace_mismatch_is_not_overwritten(monkeypatch, tmp_path):
+    expected = _trace_row("task-a", "base_3b", 0, 123)
+    existing = _trace_row("task-a", "base_3b", 1, 456)
+    public_path = tmp_path / "base_3b" / "rollouts.jsonl"
+    write_jsonl([existing], public_path)
+    original_bytes = public_path.read_bytes()
+    attempts = {
+        "task-a__r00": {
+            "base_3b": {
+                "trace_row": expected,
+            }
+        }
+    }
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="disagrees with immutable attempts"):
+        evaluator._rebuild_public_traces(tmp_path, attempts)
+
+    assert public_path.read_bytes() == original_bytes
+
+
+def test_duplicate_pair_identity_is_rejected_on_resume(monkeypatch, tmp_path):
+    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    duplicate = json.loads((run_dir / "pairs" / "task-a__r00.json").read_text(encoding="utf-8"))
+    (run_dir / "pairs" / "duplicate.json").write_text(json.dumps(duplicate), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="duplicate or mismatched pair artifact"):
+        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
