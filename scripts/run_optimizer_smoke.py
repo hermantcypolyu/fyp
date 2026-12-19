@@ -551,6 +551,7 @@ def main() -> None:
     # refuses that plan and the CLI no longer offers the flag.
     print("Creating a new LoRA adapter")
     model = get_peft_model(base_model, lora_config)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     model.train()
 

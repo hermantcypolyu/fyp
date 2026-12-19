@@ -13,9 +13,10 @@ except ImportError:
 class TestPhase7CurrentLogprobs(unittest.TestCase):
     def test_restricted_logits_preserve_sampled_logprobs_and_gradients(self):
         try:
+            from peft import LoraConfig, get_peft_model
             from transformers import Qwen2Config, Qwen2ForCausalLM
         except ImportError as exc:
-            self.skipTest(f"Transformers is required for the Phase 7 logprob test: {exc}")
+            self.skipTest(f"Transformers and PEFT are required for the Phase 7 logprob test: {exc}")
 
         from scripts import run_optimizer_smoke
 
@@ -29,10 +30,21 @@ class TestPhase7CurrentLogprobs(unittest.TestCase):
             num_key_value_heads=2,
             max_position_embeddings=32,
             use_cache=False,
+            attention_dropout=0.0,
         )
-        reference_model = Qwen2ForCausalLM(config).eval()
-        restricted_model = Qwen2ForCausalLM(config).eval()
+        lora_config = LoraConfig(
+            r=2,
+            lora_alpha=4,
+            lora_dropout=0.0,
+            bias="none",
+            task_type="CAUSAL_LM",
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        )
+        reference_model = get_peft_model(Qwen2ForCausalLM(config), lora_config).eval()
+        restricted_model = get_peft_model(Qwen2ForCausalLM(config), lora_config)
         restricted_model.load_state_dict(reference_model.state_dict())
+        restricted_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        restricted_model.train()
 
         prompt_token_ids = (3, 5, 7, 9, 11)
         generation_token_ids = (13, 15, 17, 19)

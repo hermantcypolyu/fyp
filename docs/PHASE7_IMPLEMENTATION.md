@@ -71,7 +71,9 @@ held-out evaluation and it does not generate a new rollout.
 During training-time rescoring, the Qwen2 model computes vocabulary logits only
 for the positions needed to score sampled generation tokens. This avoids
 materializing unused prompt-position logits while preserving the same token
-log-probabilities and gradients.
+log-probabilities and gradients. The runner also enables non-reentrant
+gradient checkpointing for LoRA training to reduce saved activation memory;
+activations are recomputed during backward propagation.
 
 No Phase 7 run is represented by the source archive. A fresh 3B rollout capture
 is therefore required unless the original private token-level artifact can be
