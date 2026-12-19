@@ -1,0 +1,853 @@
+#!/usr/bin/env python
+"""Run the frozen, paired Phase 8 train-only 3B base-vs-LoRA evaluation."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from analysis.phase8_evaluation import (  # noqa: E402
+    BASE_MODEL_NAME,
+    BASE_MODEL_REVISION,
+    CHECKPOINT_RELATIVE,
+    deny_heldout,
+    paired_task_analysis,
+    sha256_file,
+    sha256_tree,
+    verify_phase7_artifacts,
+)
+from analysis.trace import SCHEMA_VERSION, TraceError, read_jsonl, validate_row, write_jsonl  # noqa: E402
+from scripts.collect_baseline_rollouts import (  # noqa: E402
+    BaselineConfig,
+    RolloutOutcome,
+    _write_json_atomic,
+    run_one_rollout,
+)
+from scripts.phase8_cpu_preflight import (  # noqa: E402
+    CONFIG_PATH,
+    MANIFEST_PATH,
+    heldout_seal_ok,
+    verify_manifest,
+)
+from training.vllm_adapter import NativeVLLMAdapter, VLLMAdapterError, verify_local_model_revision  # noqa: E402
+
+log = logging.getLogger("phase8.evaluate")
+BASELINE_CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "baseline_phase6.yaml"
+VLLM_VERSION = "0.6.1.post2"
+RUN_ID = "phase8_train_validation_3b_paired_v1"
+CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
+CHECKPOINT_ID_LORA = "phase7-one-step-lora"
+OUTPUT_ROOT = REPO_ROOT / "results" / "raw" / RUN_ID
+
+
+class Phase8ExecutionError(RuntimeError):
+    """The frozen Phase 8 execution plan cannot be completed safely."""
+
+
+class Phase8NativeVLLMAdapter(NativeVLLMAdapter):
+    """Native vLLM client whose generation call is explicitly inference-only."""
+
+    def __init__(self, *args: Any, torch_module: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._torch = torch_module
+
+    def create_chat_completion(self, **kwargs: Any) -> Any:
+        with self._torch.inference_mode():
+            return super().create_chat_completion(**kwargs)
+
+
+def _git_status_clean() -> None:
+    result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise Phase8ExecutionError(f"git status failed: {result.stderr.strip()}")
+    if result.stdout.strip():
+        raise Phase8ExecutionError("working tree is not clean; commit/freeze evaluator and protocol first")
+
+
+def _execution_provenance() -> dict[str, Any]:
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise Phase8ExecutionError(f"cannot identify evaluator Git commit: {result.stderr.strip()}")
+    source_paths = (
+        "scripts/evaluate_phase8.py",
+        "scripts/collect_baseline_rollouts.py",
+        "scripts/phase8_cpu_preflight.py",
+        "scripts/check_heldout_seal.py",
+        "training/vllm_adapter.py",
+        "analysis/phase8_evaluation.py",
+        "analysis/context_budget.py",
+        "analysis/sampling_seeds.py",
+        "analysis/trace.py",
+        "analysis/trace_schema.json",
+        "benchmark/tools/task_loader.py",
+        "envs/coding_env/session.py",
+        "envs/coding_env/sandbox.py",
+        "envs/coding_env/tools.py",
+        "envs/coding_env/verifier.py",
+        "rewards/compose.py",
+        "configs/eval/baseline_phase6.yaml",
+    )
+    return {
+        "git_commit": result.stdout.strip(),
+        "source_sha256": {path: sha256_file(REPO_ROOT / path) for path in source_paths},
+    }
+
+
+def _install_heldout_path_denial() -> None:
+    """Deny runtime filesystem operations naming the sealed held-out task tree."""
+
+    def guard(event: str, args: tuple[Any, ...]) -> None:
+        if event not in {"open", "os.listdir", "os.scandir", "os.stat", "os.chdir"} or not args:
+            return
+        path_arg = args[0]
+        if not isinstance(path_arg, (str, bytes, os.PathLike)):
+            return
+        if _is_denied_heldout_path(path_arg):
+            raise PermissionError("Phase 8 evaluator denies access to benchmark/tasks/heldout")
+
+    sys.addaudithook(guard)
+
+
+def _is_denied_heldout_path(path_value: str | bytes | os.PathLike[str]) -> bool:
+    heldout = (REPO_ROOT / "benchmark" / "tasks" / "heldout").as_posix()
+    value = os.fsdecode(os.fspath(path_value))
+    path = Path(value)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    normalized = path.as_posix()
+    return normalized == heldout or normalized.startswith(heldout + "/")
+
+
+def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
+        raise Phase8ExecutionError("execution requires CUDA_VISIBLE_DEVICES=0 exactly")
+    if not torch_available():
+        raise Phase8ExecutionError("PyTorch is required in the serving environment")
+    import torch
+
+    if torch.cuda.device_count() != 1:
+        raise Phase8ExecutionError(
+            f"expected exactly one visible CUDA device (physical GPU 0), found {torch.cuda.device_count()}"
+        )
+    if not torch.cuda.is_available():
+        raise Phase8ExecutionError("CUDA is unavailable; refusing model initialization")
+    if torch.cuda.current_device() != 0:
+        raise Phase8ExecutionError("visible CUDA device index is not 0")
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        installed_vllm = version("vllm")
+    except PackageNotFoundError as exc:
+        raise Phase8ExecutionError("vLLM is not installed in the serving environment") from exc
+    if installed_vllm != VLLM_VERSION:
+        raise Phase8ExecutionError(f"Phase 8 requires vLLM {VLLM_VERSION}, found {installed_vllm}")
+
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    verify_manifest(manifest)
+    heldout_seal_ok()
+    _git_status_clean()
+    if manifest.get("git_commit") != "6093454e261b88c0738f02a0bb3aeab1cbc0988b":
+        raise Phase8ExecutionError("Phase 8 manifest's recorded creation commit is unexpected")
+    if sha256_file(CONFIG_PATH) != manifest["config"]["sha256"]:
+        raise Phase8ExecutionError("Phase 8 config changed after manifest freeze")
+    if manifest["task_split"] != "train" or manifest["heldout_enabled"] is not False:
+        raise Phase8ExecutionError("held-out evaluation is not permitted")
+    deny_heldout(manifest["task_ids"], REPO_ROOT)
+
+    model_path = Path(manifest["base_model"]["local_path"])
+    if not model_path.is_dir():
+        raise Phase8ExecutionError(f"pinned base model snapshot missing: {model_path}")
+    try:
+        verify_local_model_revision(model_path, BASE_MODEL_REVISION)
+    except VLLMAdapterError as exc:
+        raise Phase8ExecutionError(f"pinned base model revision verification failed: {exc}") from exc
+
+    checkpoint_path = REPO_ROOT / CHECKPOINT_RELATIVE
+    checkpoint_sha = sha256_tree(checkpoint_path)
+    if checkpoint_sha != manifest["adapter"]["sha256"]:
+        raise Phase8ExecutionError("Phase 7 LoRA checkpoint hash mismatch before model loading")
+    return manifest, {"base": model_path, "adapter": checkpoint_path}
+
+
+def torch_available() -> bool:
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _load_tokenizer_and_config(manifest: dict[str, Any]) -> tuple[Any, BaselineConfig]:
+    from analysis.context_budget import TokenizerUnavailableError, load_tokenizer
+
+    raw = yaml.safe_load(BASELINE_CONFIG_PATH.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise Phase8ExecutionError("baseline prompt config is not a mapping")
+    raw = copy.deepcopy(raw)
+    raw["model"].update(
+        {
+            "name": BASE_MODEL_NAME,
+            "revision": BASE_MODEL_REVISION,
+            "local_path": manifest["base_model"]["local_path"],
+            "adapter": None,
+            "dtype": "bfloat16",
+            "load_in_4bit": False,
+        }
+    )
+    raw["sampling"].update(
+        {
+            "temperature": manifest["sampling"]["temperature"],
+            "top_p": manifest["sampling"]["top_p"],
+            "seed": manifest["sampling"]["base_seed"],
+            "seed_policy": manifest["sampling"]["seed_policy"],
+            "seed_derivation": manifest["sampling"]["seed_derivation"],
+            "rollouts_per_task": 8,
+        }
+    )
+    raw["context"]["tokenizer_path"] = manifest["base_model"]["local_path"]
+    raw["context"]["max_model_len"] = 8192
+    raw["context"]["reserved_completion_tokens"] = raw["sampling"]["max_tokens_per_turn"]
+    raw["episode"]["transport"] = "direct"
+    raw["episode"]["timeout_s_per_rollout"] = 900
+    raw["tasks"]["split"] = "train"
+    raw["tasks"]["heldout_enabled"] = False
+    raw["run"]["task_subset"] = list(manifest["task_ids"])
+    raw["run"]["rollouts_per_task"] = 8
+    raw["run"]["require_reward_variance"] = False
+    raw["run"]["min_distinct_rewards"] = 1
+    raw["run"]["min_valid_rollouts"] = 200
+    raw["output"]["run_id"] = RUN_ID
+    raw["training"]["capture_token_level"] = False
+    raw["server"].update(
+        {
+            "backend": "native_vllm",
+            "vllm_version": VLLM_VERSION,
+            "served_model_name": BASE_MODEL_NAME,
+            "cuda_visible_devices": "0",
+        }
+    )
+    cfg = BaselineConfig(raw)
+    if cfg.model_name != BASE_MODEL_NAME or cfg.model_revision != BASE_MODEL_REVISION:
+        raise Phase8ExecutionError("runtime config model identity/revision mismatch")
+    if (
+        cfg.model_dtype != "bfloat16"
+        or cfg.capture_training_trace
+        or cfg.max_tokens_per_turn != 1024
+        or cfg.max_model_len != 8192
+        or cfg.temperature != 1.0
+        or cfg.top_p != 1.0
+        or cfg.transport != "direct"
+        or cfg.prompt_version != "baseline_phase6_v1"
+        or cfg.tools_version != "coding_env_tools_v3"
+    ):
+        raise Phase8ExecutionError("runtime config is not frozen BF16 inference-only")
+    try:
+        tokenizer = load_tokenizer(cfg.tokenizer_path, revision=cfg.model_revision)
+    except TokenizerUnavailableError as exc:
+        raise Phase8ExecutionError(f"pinned tokenizer unavailable: {exc}") from exc
+    return tokenizer, cfg
+
+
+def _locate_vllm_model(engine: Any) -> Any:
+    executor = getattr(getattr(engine, "llm_engine", None), "model_executor", None)
+    candidates = [
+        getattr(executor, "driver_worker", None),
+        getattr(getattr(executor, "driver_worker", None), "worker", None),
+    ]
+    for candidate in candidates:
+        runner = getattr(candidate, "model_runner", None)
+        model = getattr(runner, "model", None)
+        if model is not None:
+            return model
+    raise Phase8ExecutionError("cannot inspect vLLM model runner; refusing unverified inference-only state")
+
+
+def _freeze_engine_model(engine: Any) -> None:
+    model = _locate_vllm_model(engine)
+    if not callable(getattr(model, "eval", None)) or not callable(getattr(model, "parameters", None)):
+        raise Phase8ExecutionError("vLLM model does not expose standard eval/parameter controls")
+    model.eval()
+    if getattr(model, "training", None) is not False:
+        raise Phase8ExecutionError("vLLM model did not enter eval mode")
+    for parameter in model.parameters():
+        if getattr(parameter, "requires_grad", None) is not False:
+            parameter.requires_grad_(False)
+        if parameter.requires_grad:
+            raise Phase8ExecutionError("vLLM model has a trainable parameter")
+
+
+def _load_engine(manifest: dict[str, Any], paths: dict[str, Path]) -> tuple[Any, Any, Any]:
+    from vllm import LLM, SamplingParams
+    from vllm.lora.request import LoRARequest
+
+    checkpoint_sha_before = sha256_tree(paths["adapter"])
+    if checkpoint_sha_before != manifest["adapter"]["sha256"]:
+        raise Phase8ExecutionError("Phase 7 checkpoint changed immediately before model loading")
+    engine = LLM(
+        model=str(paths["base"]),
+        tokenizer=str(paths["base"]),
+        revision=BASE_MODEL_REVISION,
+        tokenizer_revision=BASE_MODEL_REVISION,
+        dtype="bfloat16",
+        max_model_len=8192,
+        gpu_memory_utilization=0.4,
+        tensor_parallel_size=1,
+        enable_lora=True,
+        max_loras=1,
+        max_lora_rank=32,
+    )
+    _freeze_engine_model(engine)
+    adapter_request = LoRARequest(CHECKPOINT_ID_LORA, 1, str(paths["adapter"]))
+    return engine, SamplingParams, adapter_request
+
+
+def _make_adapter(engine: Any, sampling_params: Any, arm: str, adapter_request: Any, torch: Any) -> NativeVLLMAdapter:
+    if arm not in {"base_3b", "phase7_lora_3b"}:
+        raise Phase8ExecutionError(f"unknown arm: {arm}")
+    lora_request = adapter_request if arm == "phase7_lora_3b" else None
+    return Phase8NativeVLLMAdapter(
+        engine,
+        sampling_params,
+        model_name=BASE_MODEL_NAME,
+        lora_request=lora_request,
+        torch_module=torch,
+    )
+
+
+def _pair_key(task_id: str, rollout_index: int) -> str:
+    return f"{task_id}__r{rollout_index:02d}"
+
+
+def _load_complete_pairs(
+    run_dir: Path,
+    manifest_sha: str,
+    *,
+    resume: bool,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
+    provenance = _execution_provenance()
+    pairs_dir = run_dir / "pairs"
+    pairs_dir.mkdir(parents=True, exist_ok=True)
+    if not resume and any(pairs_dir.iterdir()):
+        raise Phase8ExecutionError(f"existing Phase 8 pair artifacts at {pairs_dir}; use --resume")
+    meta_path = run_dir / "run_manifest.json"
+    if meta_path.exists():
+        saved = json.loads(meta_path.read_text(encoding="utf-8"))
+        if saved.get("validation_manifest_sha256") != manifest_sha:
+            raise Phase8ExecutionError("existing run artifacts use a different validation manifest")
+        if (
+            saved.get("evaluator_git_commit") != provenance["git_commit"]
+            or saved.get("execution_source_sha256") != provenance["source_sha256"]
+        ):
+            raise Phase8ExecutionError("existing run artifacts use different evaluator code provenance")
+        if (
+            saved.get("base_model") != BASE_MODEL_NAME
+            or saved.get("base_revision") != BASE_MODEL_REVISION
+            or saved.get("adapter_checkpoint_id") != CHECKPOINT_ID_LORA
+            or saved.get("adapter_sha256") != verify_phase7_artifacts(REPO_ROOT)["checkpoint_sha256"]
+            or saved.get("arms") != ["base_3b", "phase7_lora_3b"]
+            or saved.get("inference_only") is not True
+        ):
+            raise Phase8ExecutionError("existing run metadata does not match the frozen arm/checkpoint identity")
+        if not resume:
+            raise Phase8ExecutionError("existing Phase 8 run directory; use --resume or a new frozen run identity")
+    else:
+        if resume:
+            raise Phase8ExecutionError("--resume requested but no Phase 8 run manifest exists")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        _write_json_atomic(
+            meta_path,
+            {
+                "run_id": RUN_ID,
+                "validation_manifest_sha256": manifest_sha,
+                "base_model": BASE_MODEL_NAME,
+                "base_revision": BASE_MODEL_REVISION,
+                "adapter_checkpoint_id": CHECKPOINT_ID_LORA,
+                "adapter_sha256": verify_phase7_artifacts(REPO_ROOT)["checkpoint_sha256"],
+                "arms": ["base_3b", "phase7_lora_3b"],
+                "inference_only": True,
+                "evaluator_git_commit": provenance["git_commit"],
+                "execution_source_sha256": provenance["source_sha256"],
+            },
+        )
+
+    failures_path = run_dir / "infrastructure_failures.jsonl"
+    if failures_path.is_file() and failures_path.stat().st_size:
+        raise Phase8ExecutionError("run already has infrastructure-invalid rows; do not retry or analyse")
+    existing: dict[str, dict[str, Any]] = {}
+    for path in sorted(pairs_dir.glob("*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        key = _pair_key(str(payload.get("task_id", "")), int(payload.get("rollout_index", -1)))
+        if path.name != f"{key}.json" or key in existing or payload.get("validation_manifest_sha256") != manifest_sha:
+            raise Phase8ExecutionError(f"duplicate or mismatched pair artifact: {path}")
+        if payload.get("status") != "complete":
+            raise Phase8ExecutionError(f"incomplete pair artifact cannot be resumed: {path}")
+        for arm in ("base_3b", "phase7_lora_3b"):
+            row = payload.get(arm)
+            if (
+                not isinstance(row, dict)
+                or row.get("termination_reason") in {"infrastructure_error", "error"}
+                or row.get("infrastructure_failure") is not None
+            ):
+                raise Phase8ExecutionError(f"invalid {arm} row in pair artifact: {path}")
+        existing[key] = payload
+    attempts: dict[str, dict[str, dict[str, Any]]] = {}
+    attempts_dir = run_dir / "attempts"
+    if attempts_dir.is_dir():
+        for path in sorted(attempts_dir.glob("*/*.json")):
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("validation_manifest_sha256") != manifest_sha:
+                raise Phase8ExecutionError(f"attempt artifact manifest mismatch: {path}")
+            arm = record.get("arm")
+            if arm not in {"base_3b", "phase7_lora_3b"}:
+                raise Phase8ExecutionError(f"invalid arm in attempt artifact: {path}")
+            task_id = str(record.get("task_id", ""))
+            index = record.get("rollout_index")
+            if not task_id or not isinstance(index, int):
+                raise Phase8ExecutionError(f"invalid pair key in attempt artifact: {path}")
+            key = _pair_key(task_id, index)
+            if path != attempts_dir / key / f"{arm}.json":
+                raise Phase8ExecutionError(f"attempt artifact path disagrees with its identity: {path}")
+            arm_attempts = attempts.setdefault(key, {})
+            if arm in arm_attempts:
+                raise Phase8ExecutionError(f"duplicate immutable attempt for {key}/{arm}")
+            row = record.get("trace_row")
+            if (
+                record.get("status") != "complete"
+                or not isinstance(row, dict)
+                or row.get("termination_reason") in {"infrastructure_error", "error"}
+                or row.get("infrastructure_failure") is not None
+            ):
+                raise Phase8ExecutionError(f"invalid attempt artifact cannot be resumed: {path}")
+            arm_attempts[arm] = record
+    return existing, attempts
+
+
+def _write_pair(run_dir: Path, payload: dict[str, Any]) -> Path:
+    pairs_dir = run_dir / "pairs"
+    pairs_dir.mkdir(parents=True, exist_ok=True)
+    path = pairs_dir / f"{_pair_key(payload['task_id'], payload['rollout_index'])}.json"
+    if path.exists():
+        raise Phase8ExecutionError(f"refusing to overwrite existing pair artifact: {path}")
+    tmp = path.with_suffix(".json.tmp")
+    with tmp.open("x", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def _write_attempt(
+    run_dir: Path,
+    manifest_sha: str,
+    arm: str,
+    task_id: str,
+    index: int,
+    seed: int,
+    row: dict[str, Any],
+) -> Path:
+    attempts_dir = run_dir / "attempts"
+    path = attempts_dir / _pair_key(task_id, index) / f"{arm}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise Phase8ExecutionError(f"refusing to overwrite immutable attempt artifact: {path}")
+    tmp = path.with_suffix(".json.tmp")
+    record = {
+        "task_id": task_id,
+        "rollout_index": index,
+        "sampling_seed": seed,
+        "arm": arm,
+        "status": "complete",
+        "validation_manifest_sha256": manifest_sha,
+        "trace_row": row,
+    }
+    with tmp.open("x", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def _rebuild_public_traces(run_dir: Path, attempts: dict[str, dict[str, dict[str, Any]]]) -> None:
+    for arm in ("base_3b", "phase7_lora_3b"):
+        rows = [
+            record["trace_row"]
+            for _key, arm_attempts in sorted(attempts.items())
+            if (record := arm_attempts.get(arm)) is not None
+        ]
+        path = run_dir / arm / "rollouts.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(".rollouts.jsonl.tmp")
+        write_jsonl(rows, tmp)
+        with tmp.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+
+
+def _persist_failure(run_dir: Path, arm: str, outcome: RolloutOutcome, task_id: str, index: int, seed: int) -> None:
+    failure_path = run_dir / "infrastructure_failures.jsonl"
+    failure_path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "task_id": task_id,
+        "rollout_index": index,
+        "sampling_seed": seed,
+        "arm": arm,
+        "status": (
+            "infrastructure_invalid" if outcome.infrastructure_failure is not None else "unscorable_execution_error"
+        ),
+        "infrastructure_failure": outcome.infrastructure_failure,
+        "trace_row": outcome.row,
+    }
+    with failure_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _check_row_identity(row: dict[str, Any], arm: str, task_id: str, index: int, seed: int) -> None:
+    try:
+        validate_row(row)
+    except TraceError as exc:
+        raise Phase8ExecutionError(f"rollout trace does not satisfy public schema v3: {exc}") from exc
+    agent = row.get("agent", {})
+    expected_checkpoint = CHECKPOINT_ID_BASE if arm == "base_3b" else CHECKPOINT_ID_LORA
+    if (
+        row.get("schema_version") != SCHEMA_VERSION
+        or row.get("task", {}).get("id") != task_id
+        or row.get("task", {}).get("split") != "train"
+        or agent.get("model") != BASE_MODEL_NAME
+        or agent.get("checkpoint_id") != expected_checkpoint
+        or agent.get("rollout_index") != index
+        or agent.get("sampling_seed") != seed
+        or agent.get("random_seed") != seed
+        or agent.get("base_seed") != 42
+        or agent.get("sampling_seed_derivation") != "sha256_u32_v1"
+        or agent.get("seed_policy") != "per_rollout"
+        or agent.get("prompt_config_version") != "baseline_phase6_v1"
+        or agent.get("transport") != "direct"
+    ):
+        raise Phase8ExecutionError(f"rollout trace protocol identity mismatch for {arm}/{task_id}/{index}")
+    if row.get("infrastructure_failure") is not None or row.get("termination_reason") == "error":
+        raise Phase8ExecutionError(f"invalid trace cannot enter a completed pair: {arm}/{task_id}/{index}")
+    token_usage = row.get("token_usage")
+    if (
+        not isinstance(token_usage, dict)
+        or any(
+            not isinstance(token_usage.get(field), int) or isinstance(token_usage.get(field), bool)
+            for field in ("prompt", "completion", "total")
+        )
+        or token_usage["total"] != token_usage["prompt"] + token_usage["completion"]
+    ):
+        raise Phase8ExecutionError(f"exact token usage is unavailable for {arm}/{task_id}/{index}")
+
+
+def run_evaluation(
+    manifest: dict[str, Any],
+    paths: dict[str, Path],
+    *,
+    pair_limit: int | None,
+    resume: bool,
+) -> dict[str, Any]:
+    manifest_sha = sha256_file(MANIFEST_PATH)
+    run_dir = OUTPUT_ROOT
+    pairs, attempts = _load_complete_pairs(run_dir, manifest_sha, resume=resume)
+
+    schedule = manifest["seed_schedule"]
+    if pair_limit is not None and (pair_limit < 1 or pair_limit > len(schedule)):
+        raise Phase8ExecutionError(f"--pair-limit must be within 1..{len(schedule)}")
+    target_schedule = schedule[:pair_limit] if pair_limit is not None else schedule
+    scheduled_keys = {_pair_key(str(entry["task_id"]), int(entry["rollout_index"])) for entry in target_schedule}
+    if not set(pairs).issubset({_pair_key(str(e["task_id"]), int(e["rollout_index"])) for e in schedule}):
+        raise Phase8ExecutionError("existing result contains pair keys absent from the frozen schedule")
+
+    required_keys = {_pair_key(str(entry["task_id"]), int(entry["rollout_index"])) for entry in target_schedule}
+    if not set(attempts).issubset({_pair_key(str(e["task_id"]), int(e["rollout_index"])) for e in schedule}):
+        raise Phase8ExecutionError("existing attempt contains pair keys absent from the frozen schedule")
+    schedule_by_key = {_pair_key(str(entry["task_id"]), int(entry["rollout_index"])): entry for entry in schedule}
+    for key, payload in pairs.items():
+        if set(attempts.get(key, {})) != {"base_3b", "phase7_lora_3b"}:
+            raise Phase8ExecutionError(f"complete pair is missing immutable arm attempts: {key}")
+        planned = schedule_by_key[key]
+        if payload.get("sampling_seed") != planned["sampling_seed"]:
+            raise Phase8ExecutionError(f"existing pair seed disagrees with frozen schedule: {key}")
+        for arm in ("base_3b", "phase7_lora_3b"):
+            if attempts[key][arm].get("trace_row") != payload[arm]:
+                raise Phase8ExecutionError(f"pair artifact disagrees with immutable attempt: {key}/{arm}")
+            _check_row_identity(
+                payload[arm],
+                arm,
+                str(planned["task_id"]),
+                int(planned["rollout_index"]),
+                int(planned["sampling_seed"]),
+            )
+    for key, pair_attempts in attempts.items():
+        planned = schedule_by_key[key]
+        for arm, record in pair_attempts.items():
+            if record.get("sampling_seed") != planned["sampling_seed"]:
+                raise Phase8ExecutionError(f"existing attempt seed disagrees with frozen schedule: {key}/{arm}")
+            _check_row_identity(
+                record["trace_row"],
+                arm,
+                str(planned["task_id"]),
+                int(planned["rollout_index"]),
+                int(planned["sampling_seed"]),
+            )
+    for key, pair_attempts in attempts.items():
+        if key in pairs:
+            continue
+        if set(pair_attempts) == {"base_3b", "phase7_lora_3b"}:
+            base_record = pair_attempts["base_3b"]
+            lora_record = pair_attempts["phase7_lora_3b"]
+            if base_record["sampling_seed"] != lora_record["sampling_seed"] or base_record["sampling_seed"] != int(
+                next(
+                    item["sampling_seed"]
+                    for item in schedule
+                    if _pair_key(str(item["task_id"]), int(item["rollout_index"])) == key
+                )
+            ):
+                raise Phase8ExecutionError(f"arm attempts are not seed-matched for {key}")
+            pair = {
+                "task_id": base_record["task_id"],
+                "rollout_index": base_record["rollout_index"],
+                "sampling_seed": base_record["sampling_seed"],
+                "validation_manifest_sha256": manifest_sha,
+                "status": "complete",
+                "base_3b": base_record["trace_row"],
+                "phase7_lora_3b": lora_record["trace_row"],
+            }
+            _write_pair(run_dir, pair)
+            pairs[key] = pair
+        elif set(pair_attempts) - {"base_3b", "phase7_lora_3b"}:
+            raise Phase8ExecutionError(f"attempt artifact has invalid arm keys for {key}")
+
+    missing_schedule = [
+        entry for entry in target_schedule if _pair_key(str(entry["task_id"]), int(entry["rollout_index"])) not in pairs
+    ]
+    task_ids = sorted({str(entry["task_id"]) for entry in missing_schedule})
+    if task_ids:
+        from envs.coding_env.session import find_task
+
+        # Resolve all selected train tasks and tokenizer data before loading the model.
+        tasks = {task_id: find_task(task_id, split="train") for task_id in task_ids}
+        tokenizer, cfg = _load_tokenizer_and_config(manifest)
+        if cfg.seed != 42 or cfg.seed_policy != "per_rollout":
+            raise Phase8ExecutionError("runtime seed policy differs from frozen schedule")
+        import torch
+
+        engine, sampling_params_type, adapter_request = _load_engine(manifest, paths)
+        _install_heldout_path_denial()
+
+    for entry in missing_schedule:
+        task_id = str(entry["task_id"])
+        index = int(entry["rollout_index"])
+        seed = int(entry["sampling_seed"])
+        key = _pair_key(task_id, index)
+        pair_attempts = attempts.setdefault(key, {})
+        for arm in ("base_3b", "phase7_lora_3b"):
+            if arm in pair_attempts:
+                previous = pair_attempts[arm]
+                if previous.get("sampling_seed") != seed:
+                    raise Phase8ExecutionError(f"existing arm attempt seed mismatch for {key}/{arm}")
+                continue
+
+            task = tasks[task_id]
+            client = _make_adapter(engine, sampling_params_type, arm, adapter_request, torch)
+            rollout_id = f"{RUN_ID}__{task_id}__r{index:02d}"
+            outcome = run_one_rollout(
+                cfg=cfg,
+                client=client,
+                task=task,
+                rollout_id=rollout_id,
+                rollout_index=index,
+                deadline=time.monotonic() + cfg.timeout_s_per_rollout,
+                tokenizer=tokenizer,
+                checkpoint_id=CHECKPOINT_ID_BASE if arm == "base_3b" else CHECKPOINT_ID_LORA,
+            )
+            if outcome.infrastructure_failure is not None or outcome.row.get("termination_reason") == "error":
+                _persist_failure(run_dir, arm, outcome, task_id, index, seed)
+                raise Phase8ExecutionError(
+                    f"invalid rollout; evidence saved; stop without retry: {arm}/{task_id}/{index}"
+                )
+            try:
+                _check_row_identity(outcome.row, arm, task_id, index, seed)
+            except Phase8ExecutionError:
+                _persist_failure(run_dir, arm, outcome, task_id, index, seed)
+                raise
+            record_path = _write_attempt(run_dir, manifest_sha, arm, task_id, index, seed, outcome.row)
+            pair_attempts[arm] = {
+                "task_id": task_id,
+                "rollout_index": index,
+                "sampling_seed": seed,
+                "arm": arm,
+                "status": "complete",
+                "validation_manifest_sha256": manifest_sha,
+                "trace_row": outcome.row,
+                "path": str(record_path),
+            }
+            _rebuild_public_traces(run_dir, attempts)
+
+        pair = {
+            "task_id": task_id,
+            "rollout_index": index,
+            "sampling_seed": seed,
+            "validation_manifest_sha256": manifest_sha,
+            "status": "complete",
+            "base_3b": pair_attempts["base_3b"]["trace_row"],
+            "phase7_lora_3b": pair_attempts["phase7_lora_3b"]["trace_row"],
+        }
+        _write_pair(run_dir, pair)
+        pairs[key] = pair
+
+    complete_pairs = [payload for key, payload in pairs.items() if key in scheduled_keys]
+    if {_pair_key(payload["task_id"], payload["rollout_index"]) for payload in complete_pairs} != required_keys:
+        raise Phase8ExecutionError("planned evaluation range is missing complete arm pairs")
+
+    after_checkpoint_hash = sha256_tree(paths["adapter"])
+    if after_checkpoint_hash != manifest["adapter"]["sha256"]:
+        raise Phase8ExecutionError("Phase 7 adapter checkpoint changed during evaluation")
+    summary = {
+        "run_id": RUN_ID,
+        "validation_manifest_sha256": manifest_sha,
+        "planned_pair_count": len(target_schedule),
+        "completed_pair_count": len(complete_pairs),
+        "arm_rows": {
+            arm: len(list(read_jsonl(run_dir / arm / "rollouts.jsonl")))
+            if (run_dir / arm / "rollouts.jsonl").is_file()
+            else 0
+            for arm in ("base_3b", "phase7_lora_3b")
+        },
+        "checkpoint_sha256_after": after_checkpoint_hash,
+        "inference_only": True,
+        "heldout_enabled": False,
+        "final_effect_available": len(target_schedule) == len(schedule) and len(complete_pairs) == len(schedule),
+    }
+    if summary["final_effect_available"]:
+        analysis_rows = []
+        secondary: dict[str, dict[str, list[float]]] = {
+            "base_3b": {"solved": [], "pass_fraction": [], "turns": [], "tool_calls": [], "completion_tokens": []},
+            "phase7_lora_3b": {
+                "solved": [],
+                "pass_fraction": [],
+                "turns": [],
+                "tool_calls": [],
+                "completion_tokens": [],
+            },
+        }
+        gate_counts = {"base_3b": 0, "phase7_lora_3b": 0}
+        ordered_pairs = sorted(complete_pairs, key=lambda pair: (pair["task_id"], pair["rollout_index"]))
+        for pair in ordered_pairs:
+            for arm in ("base_3b", "phase7_lora_3b"):
+                row = pair[arm]
+                result_block = row["result"]
+                analysis_rows.append(
+                    {
+                        "task_id": pair["task_id"],
+                        "rollout_index": pair["rollout_index"],
+                        "arm": arm,
+                        "reward": result_block["reward"],
+                        "infrastructure_status": "valid",
+                    }
+                )
+                secondary[arm]["solved"].append(float(result_block["reward"] == 1.0))
+                secondary[arm]["pass_fraction"].append(float(result_block["pass_fraction"]))
+                secondary[arm]["turns"].append(float(row["turns"]["turns_used"]))
+                secondary[arm]["tool_calls"].append(float(row["budgets"]["tool_calls_used"]))
+                completion_tokens = row["token_usage"]["completion"]
+                secondary[arm]["completion_tokens"].append(float(completion_tokens))
+                gate_counts[arm] += bool(result_block["gates"])
+        analysis = paired_task_analysis(analysis_rows)
+        analysis["secondary_metrics"] = {
+            arm: {metric: sum(values) / len(values) for metric, values in metrics.items()}
+            for arm, metrics in secondary.items()
+        }
+        analysis["safety_gate_rates"] = {arm: gate_counts[arm] / len(ordered_pairs) for arm in gate_counts}
+        analysis["safety_gate_rates_require_protocol_review"] = True
+        _write_json_atomic(run_dir / "paired_analysis.json", analysis)
+        summary["paired_analysis_path"] = str(run_dir / "paired_analysis.json")
+    _write_json_atomic(run_dir / "evaluation_progress.json", summary)
+    return summary
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--preflight-only", action="store_true")
+    parser.add_argument(
+        "--execute-inference",
+        action="store_true",
+        help="explicitly authorize loading the 3B model and executing scheduled rollouts",
+    )
+    parser.add_argument("--require-clean-git", action="store_true")
+    parser.add_argument("--pair-limit", type=int, default=None, help="execute a prefix of the frozen pair schedule")
+    parser.add_argument("--resume", action="store_true", help="reuse complete pairs; never retry invalid rows")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.preflight_only and args.execute_inference:
+        raise Phase8ExecutionError("--preflight-only and --execute-inference are mutually exclusive")
+    if not args.preflight_only and not args.execute_inference:
+        raise Phase8ExecutionError("GPU inference requires explicit --execute-inference authorization")
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    if args.require_clean_git:
+        _git_status_clean()
+    manifest, _paths = _check_host_preconditions()
+    if args.preflight_only:
+        print(
+            json.dumps(
+                {
+                    "preflight": "passed",
+                    "task_count": len(manifest["task_ids"]),
+                    "planned_pairs": len(manifest["seed_schedule"]),
+                    "heldout_enabled": False,
+                    "model": BASE_MODEL_NAME,
+                    "revision": BASE_MODEL_REVISION,
+                    "no_model_loaded": True,
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if args.pair_limit is not None and args.pair_limit < len(manifest["seed_schedule"]) and not args.resume:
+        log.info("partial execution requested; output is not a final Phase 8 result")
+    # All preflight reads, hash checks, seal checks and task allowlist checks have
+    # completed. From this point on the runtime cannot open or enumerate the sealed tree.
+    _install_heldout_path_denial()
+    result = run_evaluation(manifest, _paths, pair_limit=args.pair_limit, resume=args.resume)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

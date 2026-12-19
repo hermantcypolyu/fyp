@@ -29,6 +29,7 @@ from analysis.phase8_evaluation import (  # noqa: E402
     sha256_tree,
     verify_phase7_artifacts,
 )
+from analysis.sampling_seeds import assert_unique_seeds  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation.yaml"
 MANIFEST_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation_manifest.json"
@@ -182,6 +183,11 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
     if not isinstance(task_ids, list) or len(task_ids) != 25:
         raise Phase8ProtocolError("Phase 8 validation manifest must contain 25 train-only tasks")
     deny_heldout(task_ids, REPO_ROOT)
+    expected_task_ids, expected_allowlist_hash = build_train_validation_allowlist(REPO_ROOT)
+    if task_ids != expected_task_ids:
+        raise Phase8ProtocolError("validation task list differs from the frozen train-only allowlist")
+    if manifest.get("benchmark_train_allowlist_sha256") != expected_allowlist_hash:
+        raise Phase8ProtocolError("validation allowlist digest mismatch")
     excluded = set(manifest.get("training_tasks_excluded", []))
     if excluded & set(task_ids):
         raise Phase8ProtocolError("a Phase 7 training task remains in the validation allowlist")
@@ -206,6 +212,72 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
         raise Phase8ProtocolError("pinned 3B base snapshot missing")
     if base_record.get("sha256") != sha256_tree(base_path):
         raise Phase8ProtocolError("pinned 3B base snapshot SHA-256 mismatch")
+    if (
+        base_record.get("revision") != BASE_MODEL_REVISION
+        or base_record.get("dtype") != "bfloat16"
+        or base_record.get("load_in_4bit") is not False
+    ):
+        raise Phase8ProtocolError("base model revision/dtype/quantization differs from the frozen protocol")
+
+    frozen_sampling = manifest.get("sampling", {})
+    if (
+        frozen_sampling.get("temperature") != 1.0
+        or frozen_sampling.get("top_p") != 1.0
+        or frozen_sampling.get("base_seed") != 42
+        or frozen_sampling.get("seed_policy") != "per_rollout"
+        or frozen_sampling.get("seed_derivation") != "sha256_u32_v1"
+        or frozen_sampling.get("rollouts_per_task") != 8
+    ):
+        raise Phase8ProtocolError("sampling settings differ from the frozen Phase 8 protocol")
+    expected_schedule = build_seed_schedule(task_ids, base_seed=42, rollouts_per_task=8)
+    assert_unique_seeds(expected_schedule)
+    if manifest.get("seed_schedule") != expected_schedule:
+        raise Phase8ProtocolError("frozen Phase 8 seed schedule mismatch")
+    schedule_text = "|".join(
+        f"{entry['task_id']}:{entry['rollout_index']}:{entry['sampling_seed']}" for entry in expected_schedule
+    )
+    schedule_hash = hashlib.sha256(schedule_text.encode("utf-8")).hexdigest()
+    if frozen_sampling.get("seed_plan_sha256") != schedule_hash:
+        raise Phase8ProtocolError("frozen Phase 8 seed-plan hash mismatch")
+
+    source_hashes = (
+        ("prompt", "sha256", REPO_ROOT / "configs/eval/baseline_phase6.yaml"),
+        ("tools", "sha256", REPO_ROOT / "envs/coding_env/tools.py"),
+        ("verifier", "sha256", REPO_ROOT / "envs/coding_env/verifier.py"),
+        ("reward", "sha256", REPO_ROOT / "rewards/compose.py"),
+    )
+    for section, key, path in source_hashes:
+        if manifest.get(section, {}).get(key) != sha256_file(path):
+            raise Phase8ProtocolError(f"frozen {section} source hash mismatch")
+    arms = manifest.get("arms", {})
+    if set(arms) != {"base_3b", "phase7_lora_3b"}:
+        raise Phase8ProtocolError("frozen evaluator arm set mismatch")
+    for arm in arms.values():
+        if arm.get("model") != BASE_MODEL_NAME or arm.get("revision") != BASE_MODEL_REVISION:
+            raise Phase8ProtocolError("evaluator arm model identity/revision mismatch")
+    if arms["base_3b"].get("adapter") is not None:
+        raise Phase8ProtocolError("base_3b must not load a LoRA adapter")
+    if arms["phase7_lora_3b"].get("adapter") != manifest.get("adapter", {}).get("path"):
+        raise Phase8ProtocolError("LoRA arm path mismatch")
+    if manifest.get("adapter", {}).get("merge") is not False:
+        raise Phase8ProtocolError("Phase 8 treatment must use the unmerged frozen adapter")
+    adapter_record = manifest.get("adapter", {})
+    if (
+        adapter_record.get("checkpoint_id") != "phase7-one-step-lora"
+        or adapter_record.get("resume_training") is not False
+        or adapter_record.get("optimizer_state") is not False
+    ):
+        raise Phase8ProtocolError("Phase 8 adapter must remain the frozen inference-only checkpoint")
+    guards = manifest.get("guards", {})
+    if (
+        guards.get("no_gpu_inference") is not True
+        or guards.get("no_gpu_training") is not True
+        or guards.get("gpu_visible_devices") != "0"
+        or guards.get("no_seven_b") is not True
+        or guards.get("heldout_path_denial") is not True
+        or guards.get("fresh_sandbox_per_rollout") is not True
+    ):
+        raise Phase8ProtocolError("Phase 8 frozen guard set is incomplete or changed")
 
 
 def heldout_seal_ok() -> None:

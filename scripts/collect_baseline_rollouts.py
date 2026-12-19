@@ -1009,6 +1009,7 @@ def run_one_rollout(
     rollout_index: int,
     deadline: float,
     tokenizer: Any = None,
+    checkpoint_id: str | None = None,
 ) -> RolloutOutcome:
     """Drive one episode to completion and return its trace row.
 
@@ -1303,9 +1304,7 @@ def run_one_rollout(
         transport=cfg.transport,
         agent_kind="policy",
         model=cfg.model_name,
-        # The baseline arm loads no adapter, so this is null by definition rather than by
-        # omission - and the row says so.
-        checkpoint_id=None,
+        checkpoint_id=checkpoint_id,
         random_seed=sampling_seed,
         base_seed=cfg.seed,
         sampling_seed=sampling_seed,

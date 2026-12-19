@@ -2,9 +2,10 @@
 
 ## Status
 
-**Phase 8A infrastructure implemented and CPU-verified.**
-This is not Phase 8B or Phase 8C readiness: no GPU inference was run and no
-performance result was produced.
+**Phase 8A CPU infrastructure and the Phase 8 paired execution engine are implemented.**
+The execution engine has not been run on GPU. This is not Phase 8B preflight
+approval or Phase 8C evaluation readiness: no GPU inference or performance
+measurement has been performed.
 
 ## Verified repository facts
 
@@ -38,10 +39,29 @@ performance result was produced.
   allowlist, task YAML hashes, seed schedule, arm identities, adapter identity,
   source hashes, and pinned model snapshot hash.
 
-The implementation does not load a model, run inference, use an optimizer, or
-create a sandbox by itself. Sandbox isolation remains in the existing
-`EpisodeSession`/`Sandbox.start()` path, and the frozen manifest requires a fresh
-sandbox for every arm/rollout pair.
+`scripts/evaluate_phase8.py` is the dual-arm execution entry point. It refuses to
+load the model without explicit `--execute-inference`, checks the pinned model,
+checkpoint, manifest, held-out seal, CUDA device, clean Git state and vLLM
+version first, then uses one frozen vLLM engine with either no adapter or the
+verified LoRA request. Every model request is under `torch.inference_mode()`;
+the model is placed in eval mode and its parameters are frozen. The engine is
+forced offline for Hugging Face and Transformers.
+
+The evaluator reuses `run_one_rollout` for the established seven-tool harness,
+prompt, token budgeting, verifier, reward_v1 and public trace v3. Each episode
+opens a new `EpisodeSession`; grading occurs after the agent loop, and hidden
+verifier output is not appended to a model prompt. Matched task/seed attempts are
+written immutably before pair artifacts. Infrastructure-invalid attempts stop
+the run and cannot be resumed or analysed as rewards. A one-pair execution can
+be continued with `--resume` into the frozen full schedule. The run manifest
+pins the execution commit and source hashes; resume refuses artifacts produced
+by different evaluator/harness code.
+
+CPU regression coverage checks base-vs-LoRA request routing and identical
+sampling, inference-mode wrapping, held-out path denial, per-episode session
+isolation, trace identity checks, and that verifier output is absent from later
+agent prompts. These checks use fakes and do not load a model or execute GPU
+inference.
 
 ## Validation manifest
 
@@ -53,30 +73,38 @@ sandbox for every arm/rollout pair.
 - `bugfix_offbyone_pagination` excluded
 - no held-out task IDs
 
-## Changed files
+## Phase 8 execution-engine changes
 
-- `analysis/phase8_evaluation.py`
-- `analysis/tests/test_phase8_evaluation.py`
-- `configs/eval/phase8_validation.yaml`
-- `configs/eval/phase8_validation_manifest.json`
-- `scripts/phase8_cpu_preflight.py`
+- `scripts/evaluate_phase8.py` (new paired inference runner)
+- `analysis/tests/test_phase8_execution.py` (new CPU regression tests)
+- `analysis/phase8_evaluation.py` (strict train-only task/path denial)
+- `scripts/phase8_cpu_preflight.py` (frozen manifest and seed/guard checks)
+- `scripts/collect_baseline_rollouts.py` (optional arm checkpoint identity)
+- `training/vllm_adapter.py` (optional vLLM LoRA request routing)
 - `docs/PHASE8A_READINESS_REPORT.md`
 
 ## CPU test results
 
 - Focused Phase 8 tests: `9 passed`
+- Extended CPU compatibility suite: `45 passed`, including the Phase 8
+  protocol/analysis, execution-engine, native vLLM adapter, and Phase 6
+  collector regression tests
 - Full repository CPU suite: new/Phase 8 tests passed; 6 pre-existing historical
   artifact failures remained in the checkout:
   - 2 historical rollout progress-data failures
   - 4 missing Phase 6I evidence-directory failures
 - Ruff lint: `All checks passed`
-- Ruff format: `156 files already formatted`
+- Ruff format: changed Python files pass `ruff format --check`
 - Manifest verification: `Phase 8A CPU preflight passed`
 
 ## Remaining blockers
 
 - Fresh GPU base-vs-LoRA rollouts have not been generated.
 - Phase 8B host preflight and Phase 8C execution remain unauthorized.
+- The new code and report must be committed before the clean-tree GPU preflight
+  command can succeed.
+- GPU 0 visibility, local vLLM version, and model-load compatibility are not
+  verified by the CPU tests or CPU manifest preflight.
 - Held-out evaluation remains sealed and must not be run during Phase 8A.
 - No Phase 8 performance result or improvement claim exists.
 
@@ -87,8 +115,29 @@ read-only preflight:
 
 ```bash
 cd /home/hermanyeung/fyp-phase7-tracked && \
-git status --short && \
-CUDA_VISIBLE_DEVICES=0 uv run python scripts/check_heldout_seal.py && \
-CUDA_VISIBLE_DEVICES=0 uv run python scripts/phase8_cpu_preflight.py \
-  --verify --require-clean-git --compute-base-snapshot-hash
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  uv run python scripts/evaluate_phase8.py --preflight-only --require-clean-git
 ```
+
+## Future inference commands (not authorized or executed here)
+
+After separate GPU-inference authorization and a successful preflight, execute
+the first matched train-only pair. This is a real inference command:
+
+```bash
+cd /home/hermanyeung/fyp-phase7-tracked && \
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  uv run python scripts/evaluate_phase8.py --execute-inference --pair-limit 1 --require-clean-git
+```
+
+If that pair is valid, continue the same immutable run without resampling it:
+
+```bash
+cd /home/hermanyeung/fyp-phase7-tracked && \
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  uv run python scripts/evaluate_phase8.py --execute-inference --resume --require-clean-git
+```
+
+Neither command has been run. A one-pair smoke test is not a final Phase 8
+result; the evaluator only writes paired statistical analysis after all 200
+scheduled pairs are complete.

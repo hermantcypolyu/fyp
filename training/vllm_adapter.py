@@ -52,10 +52,18 @@ class NativeVLLMResponse:
 class NativeVLLMAdapter:
     """Expose native vLLM chat generation to the rollout collector."""
 
-    def __init__(self, engine: Any, sampling_params_type: Any, *, model_name: str) -> None:
+    def __init__(
+        self,
+        engine: Any,
+        sampling_params_type: Any,
+        *,
+        model_name: str,
+        lora_request: Any | None = None,
+    ) -> None:
         self._engine = engine
         self._sampling_params_type = sampling_params_type
         self._model_name = model_name
+        self._lora_request = lora_request
 
     def create_chat_completion(
         self,
@@ -88,7 +96,10 @@ class NativeVLLMAdapter:
         )
         started = time.monotonic()
         try:
-            outputs = self._engine.chat(deepcopy(messages), sampling_params=sampling_params, use_tqdm=False)
+            chat_kwargs = {"sampling_params": sampling_params, "use_tqdm": False}
+            if self._lora_request is not None:
+                chat_kwargs["lora_request"] = self._lora_request
+            outputs = self._engine.chat(deepcopy(messages), **chat_kwargs)
         except Exception as exc:
             raise VLLMAdapterError(f"native vLLM generation failed: {exc}", model_executed=True) from exc
         if timeout is not None and time.monotonic() - started > timeout:

@@ -97,6 +97,8 @@ def build_train_validation_allowlist(repo_root: Path) -> tuple[list[str], str]:
         task_yaml = task_dir / "task.yaml"
         if not task_yaml.is_file():
             continue
+        if not task_yaml.resolve().is_relative_to(train_root.resolve()):
+            raise Phase8ProtocolError(f"train task symlink escapes train split: {task_yaml}")
         task_id = task_dir.name
         if task_id in excluded:
             continue
@@ -114,18 +116,19 @@ def build_train_validation_allowlist(repo_root: Path) -> tuple[list[str], str]:
 
 
 def deny_heldout(task_ids: Iterable[str], repo_root: Path) -> None:
-    heldout_root = (repo_root / "benchmark" / "tasks" / "heldout").resolve()
-    if heldout_root.exists():
-        heldout_ids = {path.name for path in heldout_root.iterdir() if path.is_dir()}
-    else:
-        heldout_ids = set()
-    requested = set(task_ids)
-    overlap = requested & heldout_ids
-    if overlap:
-        raise Phase8ProtocolError(f"held-out task IDs denied: {sorted(overlap)}")
-    for task_id in requested:
-        if str(task_id).startswith("heldout/") or "heldout" in str(task_id).split("/"):
-            raise Phase8ProtocolError(f"held-out path denied: {task_id}")
+    train_root = (repo_root / "benchmark" / "tasks" / "train").resolve()
+    for task_id in set(task_ids):
+        value = str(task_id)
+        if not value or Path(value).name != value or value in {".", ".."} or "heldout" in value.lower():
+            raise Phase8ProtocolError(f"held-out task ID/path denied: {value!r}")
+        candidate = train_root / value
+        task_yaml = candidate / "task.yaml"
+        if (
+            candidate.parent != train_root
+            or not task_yaml.is_file()
+            or not task_yaml.resolve().is_relative_to(train_root)
+        ):
+            raise Phase8ProtocolError(f"held-out or non-allowlisted task denied: {value!r}")
 
 
 def build_seed_schedule(
