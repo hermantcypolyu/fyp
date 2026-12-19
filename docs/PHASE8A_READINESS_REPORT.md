@@ -11,11 +11,13 @@ improvement.
 ## Verified repository facts
 
 - Branch: `phase7-gpu-validation`
-- Git HEAD used by the regenerated v3 manifest:
-  `61e3770b92c493c6f798172354639ab2ada12c87`. The evaluation entry point also
-  binds the committed evaluator revision and source hashes for each run.
+- Manifest provenance uses the non-circular
+  `phase8_source_files_sha256_v1` scheme: it pins the reviewed implementation
+  base commit and hashes a fixed source list, excluding the manifest itself.
+  The base commit is `d434481b1096c82ef1aea2b62e459569110c6751`. Run artifacts
+  separately bind the exact evaluator commit and source hashes.
 - The regenerated v3 validation manifest SHA-256 is
-  `000f505b3456e70061b88f4b0bb906718dedf76fafce703ef7e0b9513bdd2cdf`.
+  `2e72cd13d535cd6989ff66baf5e4ed378120a45c8156ba4a1b420f730d9897ec`.
 - The context-policy file SHA-256 is
   `2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9`.
 - The Phase 7 adapter checkpoint tree SHA-256 was verified as
@@ -48,7 +50,8 @@ improvement.
   builder/verifier.
 - `configs/eval/phase8_validation.yaml` pins both arms to the 3B base revision,
   reward_v1, shared prompt/tools/verifier, 8 seeds per task, direct transport,
-  and all training/GPU-mutation guards.
+  and distinguishes CPU preflight without model loading, GPU 0 inference only
+  after explicit authorization, and prohibited GPU training.
 - `configs/eval/phase8_validation_manifest.json` freezes the 25 train-only task
   allowlist, task YAML hashes, seed schedule, arm identities, adapter identity,
   source hashes, and pinned model snapshot hash.
@@ -82,8 +85,12 @@ replaces older complete tool-call/reply pairs with deterministic hash records,
 and retains the latest four pairs. Exact chat-template token IDs are passed
 directly to vLLM `generate`; returned prompt IDs are checked for equality.
 Complete raw tool evidence is persisted in per-attempt owner-only immutable
-sidecars. Runtime equivalence with the installed tokenizer/vLLM engine has not
-been exercised because inference was not authorized.
+sidecars. Sidecar parent directories are opened descriptor-relatively without
+following symlinks, and resume verifies their directory identities and path
+containment. Each private attempt binds its attempt ID, exact canonical prompt
+token IDs, rendered prompt hash, and returned vLLM prompt-ID hash. Runtime
+equivalence with the installed tokenizer/vLLM engine has not been exercised
+because inference was not authorized.
 
 ## Validation manifest
 
@@ -115,7 +122,7 @@ been exercised because inference was not authorized.
 ## CPU test results
 
 - Focused context-budget, Phase 8 evaluation/execution, and native adapter CPU
-  suites: `90 passed`
+  suites: `96 passed`
 - Full repository CPU suite: new/Phase 8 tests passed; 6 pre-existing historical
   artifact failures were reported in an earlier checkout; the full repository
   suite was not rerun for this v3 implementation.
@@ -141,17 +148,15 @@ been exercised because inference was not authorized.
 - The clean-Git execution preflight must pass before any evaluation starts.
 - No complete Phase 8 result or improvement claim exists.
 
-## Exact CPU preflight command for later GPU 0 authorization
+## Exact CPU-only preflight command
 
-Run after the implementation is committed. This verifies host/provenance
-preconditions only; it does not load a model or execute inference:
+Run after the implementation is committed. This hides all GPUs and verifies
+manifest, checkpoint, Git provenance, and held-out seal without loading a model:
 
 ```bash
 cd /home/hermanyeung/fyp-phase7-tracked && \
-CUDA_VISIBLE_DEVICES=0 \
-  uv run python scripts/evaluate_phase8.py \
-    --run-id phase8_train_validation_3b_paired_v3 \
-    --preflight-only --require-clean-git
+CUDA_VISIBLE_DEVICES='' \
+  uv run python scripts/phase8_cpu_preflight.py --verify --require-clean-git
 ```
 
 ## Existing-run resume status

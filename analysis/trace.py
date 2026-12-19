@@ -600,20 +600,203 @@ def secure_write_private_log(path: Path, records: Iterable[dict[str, Any]], *, a
     return path
 
 
-def secure_write_private_log_immutable(path: Path, record: dict[str, Any]) -> Path:
-    """Create one owner-only private record without permitting overwrite or append."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+PRIVATE_DIRECTORY_MODE = 0o700
+
+
+def _secure_directory_flags() -> int:
+    if (
+        os.name != "posix"
+        or not hasattr(os, "O_NOFOLLOW")
+        or not hasattr(os, "O_DIRECTORY")
+        or os.open not in os.supports_dir_fd
+        or os.mkdir not in os.supports_dir_fd
+        or os.unlink not in os.supports_dir_fd
+        or os.stat not in os.supports_dir_fd
+    ):
+        raise TraceError("private evidence requires POSIX descriptor-relative open with O_NOFOLLOW")
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _open_absolute_directory(path: Path) -> int:
+    """Open an absolute directory component-by-component without following symlinks."""
+    if not path.is_absolute():
+        raise TraceError(f"private evidence root must be absolute: {path}")
+    flags = _secure_directory_flags()
+    current_fd = os.open(path.anchor, flags)
     try:
-        os.fchmod(fd, PRIVATE_MODE)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n", closefd=False) as handle:
-            handle.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        actual = stat.S_IMODE(os.fstat(fd).st_mode)
+        for component in path.parts[1:]:
+            next_fd = os.open(component, flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except OSError as exc:
+        os.close(current_fd)
+        raise TraceError(f"private evidence root contains a missing or symlinked directory: {path}") from exc
+
+
+def _open_private_directory_at(parent_fd: int, name: str, *, create: bool) -> tuple[int, tuple[int, int]]:
+    flags = _secure_directory_flags()
+    try:
+        child_fd = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError as exc:
+        if not create:
+            raise TraceError(f"private evidence parent directory is missing: {name}") from exc
+        try:
+            os.mkdir(name, PRIVATE_DIRECTORY_MODE, dir_fd=parent_fd)
+            child_fd = os.open(name, flags, dir_fd=parent_fd)
+        except OSError as create_exc:
+            raise TraceError(f"cannot safely create private evidence directory: {name}") from create_exc
+    except OSError as exc:
+        raise TraceError(f"private evidence parent is not a real directory: {name}") from exc
+
+    info = os.fstat(child_fd)
+    mode = stat.S_IMODE(info.st_mode)
+    if not stat.S_ISDIR(info.st_mode) or mode & 0o077 or mode & 0o700 != 0o700:
+        os.close(child_fd)
+        raise TraceError(f"private evidence directory {name} must be a non-symlink 0700 directory")
+    return child_fd, (info.st_dev, info.st_ino)
+
+
+def _open_private_parent_chain(
+    root_fd: int, components: tuple[str, ...], *, create: bool
+) -> tuple[list[int], list[tuple[int, int]]]:
+    opened = [os.dup(root_fd)]
+    identities: list[tuple[int, int]] = []
+    try:
+        for component in components:
+            child_fd, identity = _open_private_directory_at(opened[-1], component, create=create)
+            opened.append(child_fd)
+            identities.append(identity)
+        return opened, identities
+    except Exception:
+        for fd in reversed(opened):
+            os.close(fd)
+        raise
+
+
+def _revalidate_private_directory_chain(
+    root: Path,
+    root_identity: tuple[int, int],
+    components: tuple[str, ...],
+    expected_identities: list[tuple[int, int]],
+) -> None:
+    root_fd = _open_absolute_directory(root)
+    try:
+        root_info = os.fstat(root_fd)
+        if (root_info.st_dev, root_info.st_ino) != root_identity:
+            raise TraceError("selected run directory changed while handling private evidence")
+        opened, identities = _open_private_parent_chain(root_fd, components, create=False)
+        try:
+            if identities != expected_identities:
+                raise TraceError("private evidence parent directory was replaced during access")
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
     finally:
-        os.close(fd)
-    if actual != PRIVATE_MODE:
-        raise TraceError(f"private immutable log {path} has mode {actual:04o}, expected 0600")
-    return path
+        os.close(root_fd)
+
+
+def _private_target(path: Path, root: Path) -> tuple[Path, tuple[str, ...], str]:
+    root = Path(os.path.abspath(os.path.normpath(root)))
+    target = Path(os.path.abspath(os.path.normpath(path)))
+    try:
+        relative = target.relative_to(root)
+    except ValueError as exc:
+        raise TraceError(f"private evidence path escapes selected run directory: {path}") from exc
+    if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+        raise TraceError(f"invalid private evidence path: {path}")
+    return root, relative.parts[:-1], relative.parts[-1]
+
+
+def secure_write_private_log_immutable(path: Path, record: dict[str, Any], *, root: Path) -> Path:
+    """Create a 0600 immutable record beneath `root` without following parent symlinks."""
+    root, parent_components, filename = _private_target(Path(path), root)
+    payload = (json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    root_fd = _open_absolute_directory(root)
+    root_info = os.fstat(root_fd)
+    root_identity = (root_info.st_dev, root_info.st_ino)
+    try:
+        opened, parent_identities = _open_private_parent_chain(root_fd, parent_components, create=True)
+    except Exception:
+        os.close(root_fd)
+        raise
+    parent_fd = opened[-1]
+    file_fd: int | None = None
+    created = False
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        file_fd = os.open(filename, flags, PRIVATE_MODE, dir_fd=parent_fd)
+        created = True
+        os.fchmod(file_fd, PRIVATE_MODE)
+        view = memoryview(payload)
+        while view:
+            written = os.write(file_fd, view)
+            if written <= 0:
+                raise TraceError(f"short write while creating private evidence: {path}")
+            view = view[written:]
+        os.fsync(file_fd)
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != PRIVATE_MODE:
+            raise TraceError(f"private immutable log {path} is not a regular 0600 file")
+        entry = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(entry.st_mode) or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino):
+            raise TraceError(f"private evidence entry was replaced while being written: {path}")
+        _revalidate_private_directory_chain(root, root_identity, parent_components, parent_identities)
+        os.fsync(parent_fd)
+    except Exception as exc:
+        if created:
+            try:
+                os.unlink(filename, dir_fd=parent_fd)
+                os.fsync(parent_fd)
+            except FileNotFoundError:
+                pass
+        if isinstance(exc, (TraceError, FileExistsError)):
+            raise
+        raise TraceError(f"failed to securely write private evidence {path}: {exc}") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root_fd)
+    return Path(path)
+
+
+def secure_read_private_log_immutable(path: Path, *, root: Path) -> bytes:
+    """Read an immutable private record through verified, no-follow directory handles."""
+    root, parent_components, filename = _private_target(Path(path), root)
+    root_fd = _open_absolute_directory(root)
+    root_info = os.fstat(root_fd)
+    root_identity = (root_info.st_dev, root_info.st_ino)
+    try:
+        opened, parent_identities = _open_private_parent_chain(root_fd, parent_components, create=False)
+    except Exception:
+        os.close(root_fd)
+        raise
+    parent_fd = opened[-1]
+    file_fd: int | None = None
+    try:
+        file_fd = os.open(
+            filename,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != PRIVATE_MODE:
+            raise TraceError(f"private immutable log {path} is not a regular 0600 file")
+        chunks = []
+        while block := os.read(file_fd, 1024 * 1024):
+            chunks.append(block)
+        entry = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(entry.st_mode) or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino):
+            raise TraceError(f"private evidence entry was replaced while being read: {path}")
+        _revalidate_private_directory_chain(root, root_identity, parent_components, parent_identities)
+        return b"".join(chunks)
+    except OSError as exc:
+        raise TraceError(f"failed to securely read private evidence {path}: {exc}") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root_fd)

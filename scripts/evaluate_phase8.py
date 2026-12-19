@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import re
-import stat
 import subprocess
 import sys
 import threading
@@ -24,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from analysis.context_budget import prompt_hash  # noqa: E402
 from analysis.phase8_evaluation import (  # noqa: E402
     BASE_MODEL_NAME,
     BASE_MODEL_REVISION,
@@ -38,10 +38,10 @@ from analysis.phase8_evaluation import (  # noqa: E402
     verify_phase7_artifacts,
 )
 from analysis.trace import (  # noqa: E402
-    PRIVATE_MODE,
     SCHEMA_VERSION,
     TraceError,
     read_jsonl,
+    secure_read_private_log_immutable,
     secure_write_private_log_immutable,
     validate_row,
     write_jsonl,
@@ -250,8 +250,6 @@ def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
     verify_manifest(manifest)
     heldout_seal_ok()
     _git_status_clean()
-    if not isinstance(manifest.get("git_commit"), str) or re.fullmatch(r"[0-9a-f]{40}", manifest["git_commit"]) is None:
-        raise Phase8ExecutionError("Phase 8 v3 manifest has malformed creation Git provenance")
     if sha256_file(CONFIG_PATH) != manifest["config"]["sha256"]:
         raise Phase8ExecutionError("Phase 8 config changed after manifest freeze")
     if manifest["task_split"] != "train" or manifest["heldout_enabled"] is not False:
@@ -449,6 +447,64 @@ def _pair_key(task_id: str, rollout_index: int) -> str:
     return f"{task_id}__r{rollout_index:02d}"
 
 
+def _attempt_id(run_id: str, task_id: str, index: int) -> str:
+    return f"{run_id}__{task_id}__r{index:02d}"
+
+
+def _public_prompt_observations(evidence: Any) -> list[dict[str, Any]]:
+    observations = evidence.get("prompt_observations") if isinstance(evidence, dict) else None
+    if not isinstance(observations, list):
+        raise Phase8ExecutionError("private context evidence is missing prompt observations")
+    public_fields = {
+        "turn_index",
+        "phase",
+        "prompt_sha256",
+        "rendered_prompt_sha256",
+        "prompt_tokens",
+        "prompt_token_ids_sha256",
+        "returned_prompt_token_ids_sha256",
+        "original_prompt_sha256",
+        "compacted_prompt_sha256",
+        "original_rendered_prompt_sha256",
+        "compacted_rendered_prompt_sha256",
+        "within_budget",
+    }
+    return [{key: value for key, value in item.items() if key in public_fields} for item in observations]
+
+
+def _validate_private_prompt_observations(evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    observations = evidence.get("prompt_observations")
+    if not isinstance(observations, list):
+        raise Phase8ExecutionError("private context evidence is missing prompt observations")
+    generation_count = 0
+    for observation in observations:
+        if not isinstance(observation, dict):
+            raise Phase8ExecutionError("private prompt observation is malformed")
+        if observation.get("phase") != "generation_input":
+            continue
+        generation_count += 1
+        token_ids = observation.get("canonical_prompt_token_ids")
+        if (
+            not isinstance(token_ids, list)
+            or not token_ids
+            or any(isinstance(token_id, bool) or not isinstance(token_id, int) for token_id in token_ids)
+        ):
+            raise Phase8ExecutionError("private prompt evidence lacks canonical token IDs")
+        token_sha = prompt_hash(token_ids)
+        if (
+            observation.get("prompt_tokens") != len(token_ids)
+            or observation.get("prompt_token_ids_sha256") != token_sha
+            or observation.get("returned_prompt_token_ids_sha256") != token_sha
+            or observation.get("prompt_sha256") != token_sha
+            or not isinstance(observation.get("rendered_prompt_sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", observation["rendered_prompt_sha256"]) is None
+        ):
+            raise Phase8ExecutionError("private prompt ID/rendered hash evidence is inconsistent")
+    if not generation_count:
+        raise Phase8ExecutionError("completed attempt has no exact generation prompt evidence")
+    return _public_prompt_observations(evidence)
+
+
 def _write_private_context_evidence(
     run_dir: Path,
     run_id: str,
@@ -464,6 +520,7 @@ def _write_private_context_evidence(
     path = run_dir / relative
     record = {
         "run_id": run_id,
+        "attempt_id": _attempt_id(run_id, task_id, index),
         "validation_manifest_sha256": manifest_sha,
         "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
         "context_policy_sha256": context_policy_sha256,
@@ -473,8 +530,9 @@ def _write_private_context_evidence(
         "arm": arm,
         "evidence": outcome.private_context_evidence,
     }
-    secure_write_private_log_immutable(path, record)
-    return relative.as_posix(), sha256_file(path)
+    secure_write_private_log_immutable(path, record, root=run_dir)
+    private_bytes = secure_read_private_log_immutable(path, root=run_dir)
+    return relative.as_posix(), hashlib.sha256(private_bytes).hexdigest()
 
 
 def _load_complete_pairs(
@@ -631,20 +689,27 @@ def _load_complete_pairs(
             private_sha = record.get("private_context_sha256")
             expected_private = Path("private_context") / key / f"{arm}.json"
             private_path = run_dir / expected_private
-            if (
-                private_relative != expected_private.as_posix()
-                or not isinstance(private_sha, str)
-                or not private_path.is_file()
-                or private_path.is_symlink()
-                or stat.S_IMODE(private_path.stat().st_mode) != PRIVATE_MODE
-                or sha256_file(private_path) != private_sha
-            ):
+            if private_relative != expected_private.as_posix() or not isinstance(private_sha, str):
                 raise Phase8ExecutionError(
                     f"attempt private context evidence is missing, mutable, or mismatched: {path}"
                 )
-            private_record = json.loads(private_path.read_text(encoding="utf-8"))
+            try:
+                private_bytes = secure_read_private_log_immutable(private_path, root=run_dir)
+            except TraceError as exc:
+                raise Phase8ExecutionError(
+                    f"attempt private context evidence is missing, mutable, or mismatched: {path}"
+                ) from exc
+            if hashlib.sha256(private_bytes).hexdigest() != private_sha:
+                raise Phase8ExecutionError(f"attempt private context evidence hash mismatch: {path}")
+            try:
+                private_record = json.loads(private_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise Phase8ExecutionError(f"private context evidence is invalid JSON: {path}") from exc
+            if not isinstance(private_record, dict):
+                raise Phase8ExecutionError(f"private context evidence must be a JSON object: {path}")
             if (
                 private_record.get("run_id") != run_id
+                or private_record.get("attempt_id") != _attempt_id(run_id, task_id, index)
                 or private_record.get("validation_manifest_sha256") != manifest_sha
                 or private_record.get("context_policy_version") != PHASE8_CONTEXT_POLICY_VERSION
                 or private_record.get("context_policy_sha256") != context_policy_sha256
@@ -655,8 +720,12 @@ def _load_complete_pairs(
                 or not isinstance(private_record.get("evidence"), dict)
             ):
                 raise Phase8ExecutionError(f"private context evidence identity mismatch: {path}")
-            if not isinstance(record.get("prompt_observations"), list):
-                raise Phase8ExecutionError(f"attempt is missing prompt hashes: {path}")
+            try:
+                public_prompt_observations = _validate_private_prompt_observations(private_record["evidence"])
+            except Phase8ExecutionError as exc:
+                raise Phase8ExecutionError(f"attempt private prompt evidence is invalid: {path}") from exc
+            if record.get("prompt_observations") != public_prompt_observations:
+                raise Phase8ExecutionError(f"attempt public/private prompt evidence mismatch: {path}")
             arm_attempts = attempts.setdefault(key, {})
             if arm in arm_attempts:
                 raise Phase8ExecutionError(f"duplicate immutable attempt for {key}/{arm}")
@@ -664,6 +733,8 @@ def _load_complete_pairs(
             if (
                 record.get("status") != "complete"
                 or not isinstance(row, dict)
+                or record.get("attempt_id") != _attempt_id(run_id, task_id, index)
+                or row.get("rollout_id") != _attempt_id(run_id, task_id, index)
                 or row.get("termination_reason") in {"infrastructure_error", "error"}
                 or row.get("infrastructure_failure") is not None
             ):
@@ -711,6 +782,7 @@ def _write_attempt(
     tmp = path.with_suffix(".json.tmp")
     record = {
         "run_id": run_id,
+        "attempt_id": _attempt_id(run_id, task_id, index),
         "task_id": task_id,
         "rollout_index": index,
         "sampling_seed": seed,
@@ -777,6 +849,7 @@ def _persist_failure(
     failure_path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "run_id": run_id,
+        "attempt_id": _attempt_id(run_id, task_id, index),
         "task_id": task_id,
         "rollout_index": index,
         "sampling_seed": seed,
@@ -847,7 +920,7 @@ def run_evaluation(
     run_id = validate_run_id(run_id)
     if (
         manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
-        or manifest.get("manifest_version") != 2
+        or manifest.get("manifest_version") != 3
         or manifest.get("run_id") != run_id
     ):
         raise Phase8ExecutionError("Phase 8 v3 refuses v2 or unversioned validation evidence")
@@ -1067,7 +1140,7 @@ def run_evaluation(
                 context_policy_sha256=context_policy_sha256,
                 private_context_path=private_path,
                 private_context_sha256=private_sha,
-                prompt_observations=outcome.private_context_evidence.get("prompt_observations", []),
+                prompt_observations=_validate_private_prompt_observations(outcome.private_context_evidence),
             )
             pair_attempts[arm] = {
                 "task_id": task_id,

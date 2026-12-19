@@ -47,6 +47,8 @@ __all__ = [
     "load_tokenizer",
     "measure",
     "preflight",
+    "prompt_hash",
+    "rendered_prompt_hash",
     "compact_messages",
     "infrastructure_failure",
 ]
@@ -220,6 +222,11 @@ def prompt_hash(prompt_token_ids: Sequence[int]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def rendered_prompt_hash(rendered_prompt: str) -> str:
+    """Hash the canonical chat-template string rendered before tokenization."""
+    return hashlib.sha256(rendered_prompt.encode("utf-8")).hexdigest()
+
+
 def measure(messages: Sequence[dict[str, Any]], tokenizer: Any) -> int:
     """Exact chat-template prompt-token count; never a flattened-text estimate."""
     return len(render_chat_prompt(messages, tokenizer)[1])
@@ -279,6 +286,7 @@ class Probe:
     detail: str = ""
     prompt_token_ids: tuple[int, ...] | None = None
     prompt_sha256: str | None = None
+    rendered_prompt_sha256: str | None = None
 
     @property
     def admissible(self) -> bool:
@@ -325,7 +333,7 @@ def preflight(
             detail="tokenizer unavailable; prompt tokens cannot be measured exactly",
         )
     try:
-        _rendered, token_ids = render_chat_prompt(messages, tokenizer)
+        rendered, token_ids = render_chat_prompt(messages, tokenizer)
         prompt_tokens = len(token_ids)
     except (TokenizerUnavailableError, PromptRendererError) as exc:
         return Probe(
@@ -349,6 +357,7 @@ def preflight(
             ),
             prompt_token_ids=token_ids,
             prompt_sha256=prompt_hash(token_ids),
+            rendered_prompt_sha256=rendered_prompt_hash(rendered),
         )
     return Probe(
         prompt_tokens=prompt_tokens,
@@ -356,6 +365,7 @@ def preflight(
         status=STATUS_OK,
         prompt_token_ids=token_ids,
         prompt_sha256=prompt_hash(token_ids),
+        rendered_prompt_sha256=rendered_prompt_hash(rendered),
     )
 
 
@@ -406,6 +416,8 @@ class CompactionResult:
     prompt_tokens: int | None = None
     original_prompt_sha256: str | None = None
     compacted_prompt_sha256: str | None = None
+    original_rendered_prompt_sha256: str | None = None
+    compacted_rendered_prompt_sha256: str | None = None
     structured_records: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -651,6 +663,8 @@ def _compact_structured_messages(
         prompt_tokens=probe.prompt_tokens,
         original_prompt_sha256=original_probe.prompt_sha256,
         compacted_prompt_sha256=probe.prompt_sha256,
+        original_rendered_prompt_sha256=original_probe.rendered_prompt_sha256,
+        compacted_rendered_prompt_sha256=probe.rendered_prompt_sha256,
         structured_records=records,
     )
 

@@ -60,7 +60,9 @@ tasks:
   manifest: configs/eval/phase8_validation_manifest.json
 
 guards:
-  no_gpu_inference: true
-  no_gpu_training: true
-  gpu_visible_devices: "0"
+  cpu_preflight_no_model_load: true
+  gpu_inference_policy: gpu0_only_after_explicit_authorization
+  gpu_training_allowed: false
   no_seven_b: true
+  heldout_path_denial: true
+  fresh_sandbox_per_rollout: true

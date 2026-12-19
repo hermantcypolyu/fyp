@@ -12,9 +12,11 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from analysis import trace as trace_module
 from analysis.trace import Timer, build_row, write_jsonl
 from scripts import collect_baseline_rollouts as collector
 from scripts import evaluate_phase8 as evaluator
+from scripts import phase8_cpu_preflight as cpu_preflight
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -136,8 +138,26 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
     (pair_dir / "task-a__r00.json").write_text(json.dumps(pair), encoding="utf-8")
     for arm, row in arms.items():
         private_relative = Path("private_context") / "task-a__r00" / f"{arm}.json"
+        token_ids = [2]
+        token_ids_sha = evaluator.prompt_hash(token_ids)
+        private_evidence = {
+            "tool_evidence": [],
+            "prompt_observations": [
+                {
+                    "turn_index": 0,
+                    "phase": "generation_input",
+                    "canonical_prompt_token_ids": token_ids,
+                    "prompt_token_ids_sha256": token_ids_sha,
+                    "rendered_prompt_sha256": "f" * 64,
+                    "prompt_tokens": len(token_ids),
+                    "prompt_sha256": token_ids_sha,
+                    "returned_prompt_token_ids_sha256": token_ids_sha,
+                }
+            ],
+        }
         private_record = {
             "run_id": run_id,
+            "attempt_id": evaluator._attempt_id(run_id, "task-a", 0),
             "validation_manifest_sha256": manifest_sha,
             "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
             "context_policy_sha256": context_policy_sha,
@@ -145,12 +165,13 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
             "rollout_index": 0,
             "sampling_seed": 123,
             "arm": arm,
-            "evidence": {"tool_evidence": [], "prompt_observations": []},
+            "evidence": private_evidence,
         }
         private_path = run_dir / private_relative
-        evaluator.secure_write_private_log_immutable(private_path, private_record)
+        evaluator.secure_write_private_log_immutable(private_path, private_record, root=run_dir)
         record = {
             "run_id": run_id,
+            "attempt_id": evaluator._attempt_id(run_id, "task-a", 0),
             "task_id": "task-a",
             "rollout_index": 0,
             "sampling_seed": 123,
@@ -161,7 +182,7 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
             "context_policy_sha256": context_policy_sha,
             "private_context_path": private_relative.as_posix(),
             "private_context_sha256": evaluator.sha256_file(private_path),
-            "prompt_observations": [],
+            "prompt_observations": evaluator._public_prompt_observations(private_evidence),
             "trace_row": row,
         }
         (attempt_dir / f"{arm}.json").write_text(json.dumps(record), encoding="utf-8")
@@ -298,6 +319,44 @@ def test_run_identity_digest_binds_each_provenance_component():
         != digest
         for policy_sha, manifest_sha, checkpoint_sha, changed_provenance in variants
     )
+
+
+def test_manifest_provenance_is_non_circular_and_source_verifiable(monkeypatch):
+    base_commit = "d" * 40
+    monkeypatch.setattr(cpu_preflight, "_git_output", lambda *_args: base_commit)
+    monkeypatch.setattr(
+        cpu_preflight,
+        "sha256_file",
+        lambda path: hashlib.sha256(Path(path).as_posix().encode("utf-8")).hexdigest(),
+    )
+    provenance = cpu_preflight._implementation_provenance()
+
+    assert provenance["scheme"] == "phase8_source_files_sha256_v1"
+    assert provenance["implementation_base_commit"] == base_commit
+    assert set(provenance["implementation_sources_sha256"]) == set(cpu_preflight.PROVENANCE_SOURCE_PATHS)
+    assert "configs/eval/phase8_validation_manifest.json" not in provenance["implementation_sources_sha256"]
+    cpu_preflight._verify_implementation_provenance(provenance)
+
+    changed = copy.deepcopy(provenance)
+    changed["implementation_sources_sha256"]["scripts/evaluate_phase8.py"] = "0" * 64
+    with pytest.raises(cpu_preflight.Phase8ProtocolError, match="source SHA-256"):
+        cpu_preflight._verify_implementation_provenance(changed)
+
+
+def test_preflight_execution_policy_is_unambiguous_and_cpu_only(monkeypatch):
+    assert cpu_preflight._verify_execution_policy_config() == {
+        "cpu_preflight_no_model_load": True,
+        "gpu_inference_policy": "gpu0_only_after_explicit_authorization",
+        "gpu_training_allowed": False,
+        "no_seven_b": True,
+        "heldout_path_denial": True,
+        "fresh_sandbox_per_rollout": True,
+    }
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    cpu_preflight._require_cpu_only()
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    with pytest.raises(cpu_preflight.Phase8ProtocolError, match="CPU-only"):
+        cpu_preflight._require_cpu_only()
 
 
 def test_new_run_refuses_existing_directory_and_resume_refuses_missing_directory(monkeypatch, tmp_path):
@@ -449,7 +508,8 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
             status=collector.STATUS_OK,
             prompt_tokens=4,
             prompt_token_ids=(1, 2, 3, 4),
-            prompt_sha256="a" * 64,
+            prompt_sha256=collector.prompt_hash((1, 2, 3, 4)),
+            rendered_prompt_sha256="b" * 64,
         ),
     )
     monkeypatch.setattr(collector, "_workspace_state_sha256", lambda _path: "b" * 64)
@@ -469,6 +529,7 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
             self.calls.append(copy.deepcopy(kwargs["messages"]))
             return SimpleNamespace(
                 text=self.responses[len(self.calls) - 1],
+                request_output=SimpleNamespace(prompt_token_ids=[1, 2, 3, 4]),
                 usage=SimpleNamespace(prompt_tokens=5, completion_tokens=2),
             )
 
@@ -488,6 +549,17 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
             checkpoint_id=arm_checkpoint,
         )
         assert outcome.row["termination_reason"] == "max_turns"
+        generation_observations = [
+            item
+            for item in outcome.private_context_evidence["prompt_observations"]
+            if item["phase"] == "generation_input"
+        ]
+        assert generation_observations
+        assert all(item["prompt_sha256"] == item["prompt_token_ids_sha256"] for item in generation_observations)
+        assert all(
+            item["returned_prompt_token_ids_sha256"] == item["prompt_token_ids_sha256"]
+            for item in generation_observations
+        )
 
     assert len({id(session) for session in sessions}) == 2
     for client in clients:
@@ -534,7 +606,8 @@ def test_failed_initial_context_preflight_never_dispatches_to_model(monkeypatch)
             status=collector.STATUS_EXCEEDED,
             prompt_tokens=7000,
             prompt_token_ids=(1, 2, 3),
-            prompt_sha256="a" * 64,
+            prompt_sha256=collector.prompt_hash((1, 2, 3)),
+            rendered_prompt_sha256="b" * 64,
             detail="prompt exceeds context capacity",
             budget=SimpleNamespace(
                 max_model_len=8192,
@@ -598,7 +671,7 @@ def test_private_context_evidence_is_complete_owner_only_and_immutable(tmp_path)
     )
     path = tmp_path / relative
     persisted = json.loads(path.read_text(encoding="utf-8"))
-    assert stat.S_IMODE(path.stat().st_mode) == evaluator.PRIVATE_MODE
+    assert stat.S_IMODE(path.stat().st_mode) == trace_module.PRIVATE_MODE
     assert evaluator.sha256_file(path) == digest
     assert persisted["evidence"] == evidence
     with pytest.raises(FileExistsError):
@@ -615,6 +688,79 @@ def test_private_context_evidence_is_complete_owner_only_and_immutable(tmp_path)
         )
 
 
+def test_private_evidence_rejects_parent_symlink_for_write_and_read(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (run_dir / "private_context").symlink_to(outside, target_is_directory=True)
+
+    outcome = collector.RolloutOutcome(row={}, private_context_evidence={"tool_evidence": ["private"]})
+    with pytest.raises(evaluator.TraceError, match="private evidence parent"):
+        evaluator._write_private_context_evidence(
+            run_dir,
+            evaluator.RUN_ID,
+            "c" * 64,
+            "d" * 64,
+            "base_3b",
+            "task-a",
+            0,
+            123,
+            outcome,
+        )
+    assert list(outside.iterdir()) == []
+
+    outside_record = outside / "task-a__r00"
+    outside_record.mkdir()
+    outside_file = outside_record / "base_3b.json"
+    outside_file.write_text('{"private":"not to be read"}\n', encoding="utf-8")
+    outside_file.chmod(0o600)
+    with pytest.raises(trace_module.TraceError, match="private evidence parent"):
+        trace_module.secure_read_private_log_immutable(
+            run_dir / "private_context" / "task-a__r00" / "base_3b.json",
+            root=run_dir,
+        )
+
+
+def test_private_evidence_path_replacement_during_write_is_detected_and_cleaned(monkeypatch, tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original_revalidate = trace_module._revalidate_private_directory_chain
+    replaced = False
+
+    def replace_parent_before_revalidation(root, root_identity, components, expected_identities):
+        nonlocal replaced
+        if not replaced:
+            pair_dir = run_dir / "private_context" / "task-a__r00"
+            moved_dir = pair_dir.with_name("moved-pair")
+            pair_dir.rename(moved_dir)
+            pair_dir.symlink_to(outside, target_is_directory=True)
+            replaced = True
+        return original_revalidate(root, root_identity, components, expected_identities)
+
+    monkeypatch.setattr(trace_module, "_revalidate_private_directory_chain", replace_parent_before_revalidation)
+    outcome = collector.RolloutOutcome(row={}, private_context_evidence={"tool_evidence": ["private"]})
+
+    with pytest.raises(trace_module.TraceError, match="parent"):
+        evaluator._write_private_context_evidence(
+            run_dir,
+            evaluator.RUN_ID,
+            "c" * 64,
+            "d" * 64,
+            "base_3b",
+            "task-a",
+            0,
+            123,
+            outcome,
+        )
+
+    assert replaced
+    assert list(outside.iterdir()) == []
+    assert list((run_dir / "private_context" / "moved-pair").iterdir()) == []
+
+
 def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, checkpoint_sha, _provenance, rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
     before_public = {arm: (run_dir / arm / "rollouts.jsonl").read_bytes() for arm in ("base_3b", "phase7_lora_3b")}
@@ -623,7 +769,7 @@ def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatc
     monkeypatch.setattr(evaluator, "_load_engine", lambda *_args: pytest.fail("resume loaded a model"))
     manifest = {
         "manifest_kind": "phase8_train_only_validation_v3",
-        "manifest_version": 2,
+        "manifest_version": 3,
         "run_id": run_id,
         "context_policy": {
             "version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
@@ -675,6 +821,22 @@ def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
     attempt_path.write_text(json.dumps(attempt), encoding="utf-8")
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="invalid attempt artifact"):
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
+
+
+def test_non_object_private_sidecar_is_rejected_on_resume(monkeypatch, tmp_path):
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
+    attempt_path = run_dir / "attempts" / "task-a__r00" / "base_3b.json"
+    attempt = json.loads(attempt_path.read_text(encoding="utf-8"))
+    private_path = run_dir / attempt["private_context_path"]
+    private_path.write_text("[]\n", encoding="utf-8")
+    private_path.chmod(0o600)
+    attempt["private_context_sha256"] = evaluator.sha256_file(private_path)
+    attempt_path.write_text(json.dumps(attempt), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="must be a JSON object"):
         evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
 
 
@@ -731,7 +893,7 @@ def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch,
     monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("seed mismatch ran inference"))
     manifest = {
         "manifest_kind": "phase8_train_only_validation_v3",
-        "manifest_version": 2,
+        "manifest_version": 3,
         "run_id": run_id,
         "context_policy": {
             "version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,

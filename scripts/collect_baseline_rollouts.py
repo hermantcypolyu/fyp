@@ -86,6 +86,7 @@ from analysis.context_budget import (  # noqa: E402
     is_infrastructure_failure,
     load_tokenizer,
     preflight,
+    prompt_hash,
     reward_eligible_rows,
 )
 from analysis.sampling_seeds import (  # noqa: E402
@@ -1158,6 +1159,7 @@ def run_one_rollout(
                     "turn_index": turns_used,
                     "phase": "before_compaction",
                     "prompt_sha256": probe.prompt_sha256,
+                    "rendered_prompt_sha256": probe.rendered_prompt_sha256,
                     "prompt_tokens": probe.prompt_tokens,
                 }
             )
@@ -1209,6 +1211,8 @@ def run_one_rollout(
                         "phase": "after_compaction",
                         "original_prompt_sha256": compaction.original_prompt_sha256,
                         "compacted_prompt_sha256": compaction.compacted_prompt_sha256,
+                        "original_rendered_prompt_sha256": compaction.original_rendered_prompt_sha256,
+                        "compacted_rendered_prompt_sha256": compaction.compacted_rendered_prompt_sha256,
                         "prompt_tokens": compaction.prompt_tokens,
                         "within_budget": compaction.within_budget,
                     }
@@ -1237,6 +1241,7 @@ def run_one_rollout(
                     break
 
             turns_used += 1
+            generation_observation = None
             if cfg.native_vllm:
                 if probe.prompt_token_ids is None:
                     infra = infrastructure_failure(
@@ -1247,14 +1252,16 @@ def run_one_rollout(
                     )
                     stopped_on = "infrastructure_error"
                     break
-                prompt_observations.append(
-                    {
-                        "turn_index": turns_used - 1,
-                        "phase": "generation_input",
-                        "prompt_sha256": probe.prompt_sha256,
-                        "prompt_tokens": probe.prompt_tokens,
-                    }
-                )
+                generation_observation = {
+                    "turn_index": turns_used - 1,
+                    "phase": "generation_input",
+                    "canonical_prompt_token_ids": list(probe.prompt_token_ids),
+                    "prompt_sha256": probe.prompt_sha256,
+                    "prompt_token_ids_sha256": probe.prompt_sha256,
+                    "rendered_prompt_sha256": probe.rendered_prompt_sha256,
+                    "prompt_tokens": probe.prompt_tokens,
+                }
+                prompt_observations.append(generation_observation)
             try:
                 request_kwargs = {
                     "model": cfg.served_model_name,
@@ -1278,6 +1285,24 @@ def run_one_rollout(
                     response = client.create_chat_completion(**request_kwargs)
                 else:
                     response = client.chat.completions.create(**request_kwargs)
+                if cfg.native_vllm:
+                    returned_ids = getattr(response.request_output, "prompt_token_ids", None)
+                    if not isinstance(returned_ids, (list, tuple)) or any(
+                        isinstance(token_id, bool) or not isinstance(token_id, int) for token_id in returned_ids
+                    ):
+                        raise VLLMAdapterError(
+                            "vLLM response omitted canonical prompt token IDs",
+                            model_executed=True,
+                        )
+                    returned_hash = prompt_hash(returned_ids)
+                    if returned_hash != probe.prompt_sha256:
+                        raise VLLMAdapterError(
+                            "vLLM returned prompt token IDs that differ from preflight evidence",
+                            model_executed=True,
+                        )
+                    if generation_observation is None:
+                        raise CollectorError("generation evidence was not prepared before model dispatch")
+                    generation_observation["returned_prompt_token_ids_sha256"] = returned_hash
             except VLLMAdapterError as e:
                 error = None
                 infra = infrastructure_failure(

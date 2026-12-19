@@ -7,10 +7,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -37,6 +40,27 @@ from analysis.sampling_seeds import assert_unique_seeds  # noqa: E402
 CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation.yaml"
 MANIFEST_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation_manifest.json"
 CONTEXT_POLICY_PATH = REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE
+PROVENANCE_SOURCE_PATHS = (
+    "analysis/context_budget.py",
+    "analysis/phase8_evaluation.py",
+    "analysis/sampling_seeds.py",
+    "analysis/trace.py",
+    "analysis/trace_schema.json",
+    "benchmark/tools/task_loader.py",
+    "configs/eval/baseline_phase6.yaml",
+    "configs/eval/phase8_context_policy.json",
+    "configs/eval/phase8_validation.yaml",
+    "envs/coding_env/sandbox.py",
+    "envs/coding_env/session.py",
+    "envs/coding_env/tools.py",
+    "envs/coding_env/verifier.py",
+    "rewards/compose.py",
+    "scripts/check_heldout_seal.py",
+    "scripts/collect_baseline_rollouts.py",
+    "scripts/evaluate_phase8.py",
+    "scripts/phase8_cpu_preflight.py",
+    "training/vllm_adapter.py",
+)
 
 
 def _context_policy_record() -> dict[str, Any]:
@@ -83,6 +107,49 @@ def _git_output(*args: str) -> str:
     return proc.stdout.strip()
 
 
+def _implementation_provenance() -> dict[str, Any]:
+    return {
+        "scheme": "phase8_source_files_sha256_v1",
+        "implementation_base_commit": _git_output("rev-parse", "HEAD"),
+        "implementation_sources_sha256": {path: sha256_file(REPO_ROOT / path) for path in PROVENANCE_SOURCE_PATHS},
+    }
+
+
+def _verify_implementation_provenance(provenance: Any) -> None:
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("scheme") != "phase8_source_files_sha256_v1"
+        or not isinstance(provenance.get("implementation_base_commit"), str)
+        or re.fullmatch(r"[0-9a-f]{40}", provenance["implementation_base_commit"]) is None
+    ):
+        raise Phase8ProtocolError("Phase 8 implementation provenance is missing or malformed")
+    try:
+        _git_output("merge-base", "--is-ancestor", provenance["implementation_base_commit"], "HEAD")
+    except Phase8ProtocolError as exc:
+        raise Phase8ProtocolError("manifest implementation base commit is not an ancestor of current HEAD") from exc
+    expected_sources = {path: sha256_file(REPO_ROOT / path) for path in PROVENANCE_SOURCE_PATHS}
+    if provenance.get("implementation_sources_sha256") != expected_sources:
+        raise Phase8ProtocolError("Phase 8 implementation source SHA-256 provenance mismatch")
+
+
+def _verify_execution_policy_config() -> dict[str, Any]:
+    try:
+        config = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise Phase8ProtocolError(f"cannot read Phase 8 execution policy config: {exc}") from exc
+    expected = {
+        "cpu_preflight_no_model_load": True,
+        "gpu_inference_policy": "gpu0_only_after_explicit_authorization",
+        "gpu_training_allowed": False,
+        "no_seven_b": True,
+        "heldout_path_denial": True,
+        "fresh_sandbox_per_rollout": True,
+    }
+    if not isinstance(config, dict) or config.get("guards") != expected:
+        raise Phase8ProtocolError("Phase 8 GPU/preflight policy config is incomplete or ambiguous")
+    return expected
+
+
 def _task_hashes(task_ids: list[str]) -> dict[str, str]:
     result = {}
     for task_id in task_ids:
@@ -123,10 +190,10 @@ def build_manifest() -> dict[str, Any]:
     task_hashes = _task_hashes(allowlist)
     return {
         "manifest_kind": "phase8_train_only_validation_v3",
-        "manifest_version": 2,
+        "manifest_version": 3,
         "run_id": PHASE8_RUN_ID,
         "created_utc": "2026-12-19T13:31:50Z",
-        "git_commit": _git_output("rev-parse", "HEAD"),
+        "provenance": _implementation_provenance(),
         "config": {
             "path": "configs/eval/phase8_validation.yaml",
             "sha256": sha256_file(CONFIG_PATH),
@@ -201,14 +268,7 @@ def build_manifest() -> dict[str, Any]:
                 "adapter": "results/phase7/phase7_grpo_feasibility_20261219_training_step2/checkpoint",
             },
         },
-        "guards": {
-            "no_gpu_inference": True,
-            "no_gpu_training": True,
-            "gpu_visible_devices": "0",
-            "no_seven_b": True,
-            "heldout_path_denial": True,
-            "fresh_sandbox_per_rollout": True,
-        },
+        "guards": _verify_execution_policy_config(),
         "seed_schedule": seed_schedule,
     }
 
@@ -216,10 +276,11 @@ def build_manifest() -> dict[str, Any]:
 def verify_manifest(manifest: dict[str, Any]) -> None:
     if (
         manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
-        or manifest.get("manifest_version") != 2
+        or manifest.get("manifest_version") != 3
         or manifest.get("run_id") != PHASE8_RUN_ID
     ):
         raise Phase8ProtocolError("Phase 8 v3 requires a fresh v3 validation manifest; v2 evidence is not admissible")
+    _verify_implementation_provenance(manifest.get("provenance"))
     if manifest.get("task_split") != "train" or manifest.get("heldout_enabled") is not False:
         raise Phase8ProtocolError("validation manifest is not train-only")
     task_ids = manifest.get("task_ids")
@@ -313,16 +374,8 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
         or adapter_record.get("optimizer_state") is not False
     ):
         raise Phase8ProtocolError("Phase 8 adapter must remain the frozen inference-only checkpoint")
-    guards = manifest.get("guards", {})
-    if (
-        guards.get("no_gpu_inference") is not True
-        or guards.get("no_gpu_training") is not True
-        or guards.get("gpu_visible_devices") != "0"
-        or guards.get("no_seven_b") is not True
-        or guards.get("heldout_path_denial") is not True
-        or guards.get("fresh_sandbox_per_rollout") is not True
-    ):
-        raise Phase8ProtocolError("Phase 8 frozen guard set is incomplete or changed")
+    if manifest.get("guards") != _verify_execution_policy_config():
+        raise Phase8ProtocolError("Phase 8 frozen GPU/preflight guard set is incomplete or changed")
 
 
 def heldout_seal_ok() -> None:
@@ -337,6 +390,11 @@ def heldout_seal_ok() -> None:
         raise Phase8ProtocolError(proc.stdout + proc.stderr)
 
 
+def _require_cpu_only() -> None:
+    if os.environ.get("CUDA_VISIBLE_DEVICES") not in (None, ""):
+        raise Phase8ProtocolError("Phase 8A is CPU-only; CUDA_VISIBLE_DEVICES must be unset or empty")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--write-manifest", action="store_true")
@@ -348,8 +406,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    if os.environ.get("CUDA_VISIBLE_DEVICES") not in (None, "", "0"):
-        raise SystemExit("Phase 8A is CPU-only; CUDA_VISIBLE_DEVICES must be unset or 0")
+    _require_cpu_only()
     if args.write_manifest:
         manifest = build_manifest()
         verify_manifest(manifest)

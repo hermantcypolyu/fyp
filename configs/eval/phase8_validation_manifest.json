@@ -1,12 +1,36 @@
 {
   "manifest_kind": "phase8_train_only_validation_v3",
-  "manifest_version": 2,
+  "manifest_version": 3,
   "run_id": "phase8_train_validation_3b_paired_v3",
   "created_utc": "2026-12-19T13:31:50Z",
-  "git_commit": "61e3770b92c493c6f798172354639ab2ada12c87",
+  "provenance": {
+    "scheme": "phase8_source_files_sha256_v1",
+    "implementation_base_commit": "d434481b1096c82ef1aea2b62e459569110c6751",
+    "implementation_sources_sha256": {
+      "analysis/context_budget.py": "da23b0ade2b912cc3edcd9d97460c28bcd3dd79a0ecbee0fae06f4d20fa37fd2",
+      "analysis/phase8_evaluation.py": "3f5d7073586d30e571f264457bbc29f982981299e6ac3bd4ea9ee3f859d80707",
+      "analysis/sampling_seeds.py": "119709838f5f01dd11972405d362cbfbef58950e6d3a3282a3d730bb197b3af8",
+      "analysis/trace.py": "883366b10e3abe1aade9a029fe71d3314aebb7ae27b0ce154fbdc2e17cbcaeb1",
+      "analysis/trace_schema.json": "b6f9e572ddcffa0390e40a1f6c4af0d815eaf7c67cc6c05280e3627190123622",
+      "benchmark/tools/task_loader.py": "aee6aa836d6811884e6a31fdc530504c47b3ad467280f3114006f5d86935883c",
+      "configs/eval/baseline_phase6.yaml": "6398f9117951169453945368c79253876552a6507bad63898fd8a9ae05824752",
+      "configs/eval/phase8_context_policy.json": "2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9",
+      "configs/eval/phase8_validation.yaml": "b408a92baaf263e05a38e9820f26e04f1d9b0a6044364f1cd26f8609ab80e27c",
+      "envs/coding_env/sandbox.py": "b2376173491e3ceff5b4be1722b61629a440893c7d4116af5807a495a4af31ca",
+      "envs/coding_env/session.py": "45c17f9aefacde53a005726c44049d250d6a9c8075319c1a85ec341ae88e0bfe",
+      "envs/coding_env/tools.py": "9c5398265cc7b491ccb7103486f8afa3d629790014ce2d03a36d0f13c84ff477",
+      "envs/coding_env/verifier.py": "c0352ebb430a5d9f8fd3621e8c5ed59ea5106bc88043d5fe6621282e35229e40",
+      "rewards/compose.py": "9af950c37fac66f3c06e1dcaf666beac769dce6dac371373fb074596b7170197",
+      "scripts/check_heldout_seal.py": "1b4acaf39e50b79a7aab9b7cfd00f56a4513b8e5361996d3d45f626677f5e38a",
+      "scripts/collect_baseline_rollouts.py": "e19a2df3067927977fcc0bd981551fbebd5b96febb75c35048cdb9971dbf0956",
+      "scripts/evaluate_phase8.py": "46d55563e1dfff28662c2620f8964b638a4359bdcd2003d2cca60154d9d4b1a7",
+      "scripts/phase8_cpu_preflight.py": "721c15fd0607ab68efc01b0ebfa1c486a47b391732cce04e8ae346c72788c20b",
+      "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a"
+    }
+  },
   "config": {
     "path": "configs/eval/phase8_validation.yaml",
-    "sha256": "224544ef8b1b72f277f7473f3444d31c1126d287bc8021d9d668d4154c51b21b"
+    "sha256": "b408a92baaf263e05a38e9820f26e04f1d9b0a6044364f1cd26f8609ab80e27c"
   },
   "task_split": "train",
   "heldout_enabled": false,
@@ -153,9 +177,9 @@
     }
   },
   "guards": {
-    "no_gpu_inference": true,
-    "no_gpu_training": true,
-    "gpu_visible_devices": "0",
+    "cpu_preflight_no_model_load": true,
+    "gpu_inference_policy": "gpu0_only_after_explicit_authorization",
+    "gpu_training_allowed": false,
     "no_seven_b": true,
     "heldout_path_denial": true,
     "fresh_sandbox_per_rollout": true
