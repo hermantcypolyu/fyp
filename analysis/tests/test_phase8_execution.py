@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,7 +50,7 @@ class FakeEngine:
         return [request_output]
 
 
-def _trace_row(task_id: str, arm: str, index: int, seed: int) -> dict:
+def _trace_row(task_id: str, arm: str, index: int, seed: int, run_id: str = evaluator.RUN_ID) -> dict:
     task = SimpleNamespace(
         id=task_id,
         split="train",
@@ -68,8 +69,8 @@ def _trace_row(task_id: str, arm: str, index: int, seed: int) -> dict:
         submitted=False,
     )
     return build_row(
-        run_id=evaluator.RUN_ID,
-        rollout_id=f"{task_id}-r{index:02d}",
+        run_id=run_id,
+        rollout_id=f"{run_id}__{task_id}__r{index:02d}",
         task=task,
         result=result,
         tool_calls=[],
@@ -90,7 +91,9 @@ def _trace_row(task_id: str, arm: str, index: int, seed: int) -> dict:
 
 
 def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
-    run_dir = tmp_path / "run"
+    run_id = "phase8_resume_test"
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path / "repo")
+    run_dir = evaluator.output_root_for_run_id(run_id)
     pair_dir = run_dir / "pairs"
     attempt_dir = run_dir / "attempts" / "task-a__r00"
     pair_dir.mkdir(parents=True)
@@ -98,20 +101,23 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
     manifest_path = tmp_path / "validation_manifest.json"
     manifest_path.write_text('{"frozen": true}\n', encoding="utf-8")
     manifest_sha = evaluator.sha256_file(manifest_path)
-    checkpoint_sha = "frozen-checkpoint-sha"
-    provenance = {"git_commit": "frozen-commit", "source_sha256": {"evaluator": "frozen-source-sha"}}
+    checkpoint_sha = "c" * 64
+    provenance = {
+        "git_commit": "a" * 40,
+        "source_sha256": {"scripts/evaluate_phase8.py": "b" * 64},
+    }
     monkeypatch.setattr(evaluator, "MANIFEST_PATH", manifest_path)
-    monkeypatch.setattr(evaluator, "OUTPUT_ROOT", run_dir)
     monkeypatch.setattr(evaluator, "_execution_provenance", lambda: provenance)
     monkeypatch.setattr(
         evaluator,
         "verify_phase7_artifacts",
         lambda _root: {"checkpoint_sha256": checkpoint_sha},
     )
-    base_row = _trace_row("task-a", "base_3b", 0, 123)
-    lora_row = _trace_row("task-a", "phase7_lora_3b", 0, 123)
+    base_row = _trace_row("task-a", "base_3b", 0, 123, run_id)
+    lora_row = _trace_row("task-a", "phase7_lora_3b", 0, 123, run_id)
     arms = {"base_3b": base_row, "phase7_lora_3b": lora_row}
     pair = {
+        "run_id": run_id,
         "task_id": "task-a",
         "rollout_index": 0,
         "sampling_seed": 123,
@@ -122,6 +128,7 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
     (pair_dir / "task-a__r00.json").write_text(json.dumps(pair), encoding="utf-8")
     for arm, row in arms.items():
         record = {
+            "run_id": run_id,
             "task_id": "task-a",
             "rollout_index": 0,
             "sampling_seed": 123,
@@ -133,7 +140,11 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
         (attempt_dir / f"{arm}.json").write_text(json.dumps(record), encoding="utf-8")
         trace_path = run_dir / arm / "rollouts.jsonl"
         write_jsonl([row], trace_path)
+    identity, identity_sha = evaluator._build_run_identity(run_id, manifest_sha, checkpoint_sha, provenance)
     metadata = {
+        "run_id": run_id,
+        "run_identity": identity,
+        "run_identity_sha256": identity_sha,
         "validation_manifest_sha256": manifest_sha,
         "base_model": evaluator.BASE_MODEL_NAME,
         "base_revision": evaluator.BASE_MODEL_REVISION,
@@ -145,7 +156,7 @@ def _prepare_resume_artifacts(tmp_path, monkeypatch, *, pair_status="complete"):
         "execution_source_sha256": provenance["source_sha256"],
     }
     (run_dir / "run_manifest.json").write_text(json.dumps(metadata), encoding="utf-8")
-    return run_dir, manifest_sha, checkpoint_sha, provenance, arms
+    return run_id, run_dir, manifest_sha, checkpoint_sha, provenance, arms
 
 
 def test_dual_arm_routing_shares_sampling_and_uses_inference_mode():
@@ -182,6 +193,131 @@ def test_dual_arm_routing_shares_sampling_and_uses_inference_mode():
     assert engine.calls[0][0] == engine.calls[1][0]
 
 
+def test_run_id_validation_and_output_path_are_strict():
+    assert evaluator.validate_run_id(evaluator.RUN_ID) == evaluator.RUN_ID
+    assert evaluator.output_root_for_run_id("phase8_validation_20261219") == (
+        evaluator.REPO_ROOT / "results/raw/phase8_validation_20261219"
+    )
+    for bad_run_id in ("", "../escape", "Uppercase", "run-id", "run.id", "a/b", "a" * 65):
+        with pytest.raises(evaluator.Phase8ExecutionError, match="run ID"):
+            evaluator.validate_run_id(bad_run_id)
+
+
+def test_run_id_cli_defaults_to_legacy_name_and_rejects_unsafe_values(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py"])
+    assert evaluator.parse_args().run_id == evaluator.RUN_ID
+
+    monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py", "--run-id", "../legacy"])
+    with pytest.raises(SystemExit):
+        evaluator.parse_args()
+
+
+def test_run_identity_digest_binds_each_provenance_component():
+    provenance = {
+        "git_commit": "a" * 40,
+        "source_sha256": {"scripts/evaluate_phase8.py": "b" * 64},
+    }
+    identity, digest = evaluator._build_run_identity("phase8_new", "c" * 64, "d" * 64, provenance)
+    assert identity == {
+        "run_id": "phase8_new",
+        "evaluator_git_commit": "a" * 40,
+        "evaluator_source_sha256": "b" * 64,
+        "validation_manifest_sha256": "c" * 64,
+        "base_model_revision": evaluator.BASE_MODEL_REVISION,
+        "lora_checkpoint_sha256": "d" * 64,
+    }
+
+    variants = [
+        ("phase8_other", "c" * 64, "d" * 64, provenance),
+        ("phase8_new", "e" * 64, "d" * 64, provenance),
+        ("phase8_new", "c" * 64, "f" * 64, provenance),
+        (
+            "phase8_new",
+            "c" * 64,
+            "d" * 64,
+            {"git_commit": "e" * 40, "source_sha256": provenance["source_sha256"]},
+        ),
+        (
+            "phase8_new",
+            "c" * 64,
+            "d" * 64,
+            {"git_commit": provenance["git_commit"], "source_sha256": {"scripts/evaluate_phase8.py": "f" * 64}},
+        ),
+    ]
+    assert all(
+        evaluator._build_run_identity(run_id, manifest_sha, checkpoint_sha, changed_provenance)[1] != digest
+        for run_id, manifest_sha, checkpoint_sha, changed_provenance in variants
+    )
+
+
+def test_new_run_refuses_existing_directory_and_resume_refuses_missing_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
+    run_id = "phase8_fresh_test"
+    run_dir = evaluator.output_root_for_run_id(run_id)
+    run_dir.mkdir(parents=True)
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="fresh output directory"):
+        evaluator._load_complete_pairs(run_dir, run_id, "a" * 64, resume=False)
+    with pytest.raises(evaluator.Phase8ExecutionError, match="without its existing output directory"):
+        evaluator._load_complete_pairs(
+            evaluator.output_root_for_run_id("phase8_missing"),
+            "phase8_missing",
+            "a" * 64,
+            resume=True,
+        )
+
+
+def test_fresh_run_writes_identity_only_under_selected_run_id(monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
+    checkpoint_sha = "d" * 64
+    provenance = {
+        "git_commit": "a" * 40,
+        "source_sha256": {"scripts/evaluate_phase8.py": "b" * 64},
+    }
+    monkeypatch.setattr(evaluator, "_execution_provenance", lambda: provenance)
+    monkeypatch.setattr(
+        evaluator,
+        "verify_phase7_artifacts",
+        lambda _root: {"checkpoint_sha256": checkpoint_sha},
+    )
+    run_id = "phase8_isolated_run"
+    manifest_sha = "c" * 64
+    run_dir = evaluator.output_root_for_run_id(run_id)
+
+    pairs, attempts = evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=False)
+
+    saved = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert pairs == attempts == {}
+    assert saved["run_id"] == run_id
+    assert saved["run_identity"] == {
+        "run_id": run_id,
+        "evaluator_git_commit": provenance["git_commit"],
+        "evaluator_source_sha256": provenance["source_sha256"]["scripts/evaluate_phase8.py"],
+        "validation_manifest_sha256": manifest_sha,
+        "base_model_revision": evaluator.BASE_MODEL_REVISION,
+        "lora_checkpoint_sha256": checkpoint_sha,
+    }
+    assert (run_dir / "pairs").is_dir()
+    assert not evaluator.output_root_for_run_id(evaluator.RUN_ID).exists()
+
+
+def test_resume_with_another_run_id_cannot_fall_back_to_default_artifacts(monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
+    legacy_dir = evaluator.output_root_for_run_id(evaluator.RUN_ID)
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "sentinel").write_text("leave intact", encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="without its existing output directory"):
+        evaluator._load_complete_pairs(
+            evaluator.output_root_for_run_id("phase8_fresh_test"),
+            "phase8_fresh_test",
+            "a" * 64,
+            resume=True,
+        )
+
+    assert (legacy_dir / "sentinel").read_text(encoding="utf-8") == "leave intact"
+
+
 def test_heldout_path_denial_normalizes_absolute_and_traversal_paths():
     heldout = REPO_ROOT / "benchmark/tasks/heldout/task-a/task.yaml"
     assert evaluator._is_denied_heldout_path(str(heldout))
@@ -193,7 +329,7 @@ def test_heldout_path_denial_normalizes_absolute_and_traversal_paths():
 def test_trace_identity_uses_v3_fields_without_extending_public_schema():
     row = _trace_row("task-a", "phase7_lora_3b", 0, 123)
 
-    evaluator._check_row_identity(row, "phase7_lora_3b", "task-a", 0, 123)
+    evaluator._check_row_identity(row, evaluator.RUN_ID, "phase7_lora_3b", "task-a", 0, 123)
     assert "model_revision" not in row["agent"]
     assert "tools_version" not in row["agent"]
 
@@ -284,7 +420,7 @@ def test_rollouts_use_fresh_sessions_and_never_prompt_with_verifier_output(monke
 
 
 def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatch, tmp_path):
-    run_dir, manifest_sha, checkpoint_sha, _provenance, rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    run_id, run_dir, manifest_sha, checkpoint_sha, _provenance, rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
     before_public = {arm: (run_dir / arm / "rollouts.jsonl").read_bytes() for arm in ("base_3b", "phase7_lora_3b")}
     monkeypatch.setattr(evaluator, "sha256_tree", lambda _path: checkpoint_sha)
     monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("completed pair reran"))
@@ -302,9 +438,11 @@ def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatc
         {"adapter": tmp_path / "adapter"},
         pair_limit=1,
         resume=True,
+        run_id=run_id,
     )
 
     assert manifest_sha == summary["validation_manifest_sha256"]
+    assert summary["run_id"] == run_id
     assert summary["planned_pair_count"] == summary["completed_pair_count"] == 1
     assert summary["final_effect_available"] is False
     assert rows["base_3b"]["agent"]["sampling_seed"] == rows["phase7_lora_3b"]["agent"]["sampling_seed"]
@@ -312,16 +450,18 @@ def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatc
 
 
 def test_incomplete_pair_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
-    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch, pair_status="incomplete"
     )
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="incomplete pair artifact"):
-        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
 
 
 def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
-    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
     attempt_path = run_dir / "attempts" / "task-a__r00" / "base_3b.json"
     attempt = json.loads(attempt_path.read_text(encoding="utf-8"))
     attempt["trace_row"]["termination_reason"] = "infrastructure_error"
@@ -329,7 +469,7 @@ def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
     attempt_path.write_text(json.dumps(attempt), encoding="utf-8")
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="invalid attempt artifact"):
-        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
 
 
 @pytest.mark.parametrize(
@@ -341,29 +481,46 @@ def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
     ],
 )
 def test_resume_rejects_changed_manifest_revision_or_checkpoint(monkeypatch, tmp_path, field, value, message):
-    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
     metadata_path = run_dir / "run_manifest.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata[field] = value
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
 
     with pytest.raises(evaluator.Phase8ExecutionError, match=message):
-        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
 
 
 def test_resume_rejects_changed_execution_source_hash(monkeypatch, tmp_path):
-    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
     metadata_path = run_dir / "run_manifest.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata["execution_source_sha256"] = {"evaluator": "changed-source"}
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="different evaluator code provenance"):
-        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
+
+
+def test_resume_rejects_saved_artifacts_with_a_different_run_id(monkeypatch, tmp_path):
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
+    metadata_path = run_dir / "run_manifest.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["run_id"] = "phase8_other_run"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="different run identity"):
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)
 
 
 def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch, tmp_path):
-    run_dir, manifest_sha, checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    run_id, run_dir, manifest_sha, checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
     monkeypatch.setattr(evaluator, "sha256_tree", lambda _path: checkpoint_sha)
     monkeypatch.setattr(evaluator, "run_one_rollout", lambda **_kwargs: pytest.fail("seed mismatch ran inference"))
     manifest = {
@@ -377,6 +534,7 @@ def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch,
             {"adapter": tmp_path / "adapter"},
             pair_limit=1,
             resume=True,
+            run_id=run_id,
         )
 
 
@@ -401,9 +559,11 @@ def test_public_trace_mismatch_is_not_overwritten(monkeypatch, tmp_path):
 
 
 def test_duplicate_pair_identity_is_rejected_on_resume(monkeypatch, tmp_path):
-    run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
     duplicate = json.loads((run_dir / "pairs" / "task-a__r00.json").read_text(encoding="utf-8"))
     (run_dir / "pairs" / "duplicate.json").write_text(json.dumps(duplicate), encoding="utf-8")
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="duplicate or mismatched pair artifact"):
-        evaluator._load_complete_pairs(run_dir, manifest_sha, resume=True)
+        evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, resume=True)

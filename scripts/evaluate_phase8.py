@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -49,13 +51,60 @@ log = logging.getLogger("phase8.evaluate")
 BASELINE_CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "baseline_phase6.yaml"
 VLLM_VERSION = "0.6.1.post2"
 RUN_ID = "phase8_train_validation_3b_paired_v1"
+RUN_ID_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*\Z")
 CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
 CHECKPOINT_ID_LORA = "phase7-one-step-lora"
-OUTPUT_ROOT = REPO_ROOT / "results" / "raw" / RUN_ID
 
 
 class Phase8ExecutionError(RuntimeError):
     """The frozen Phase 8 execution plan cannot be completed safely."""
+
+
+def validate_run_id(run_id: str) -> str:
+    if not isinstance(run_id, str) or len(run_id) > 64 or RUN_ID_PATTERN.fullmatch(run_id) is None:
+        raise Phase8ExecutionError(
+            "run ID must be 1-64 lowercase letters/digits, start with a letter, and use only underscore separators"
+        )
+    return run_id
+
+
+def _arg_run_id(value: str) -> str:
+    try:
+        return validate_run_id(value)
+    except Phase8ExecutionError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def output_root_for_run_id(run_id: str) -> Path:
+    return REPO_ROOT / "results" / "raw" / validate_run_id(run_id)
+
+
+def _build_run_identity(
+    run_id: str,
+    manifest_sha: str,
+    checkpoint_sha: str,
+    provenance: dict[str, Any],
+) -> tuple[dict[str, str], str]:
+    run_id = validate_run_id(run_id)
+    source_sha = provenance.get("source_sha256", {}).get("scripts/evaluate_phase8.py")
+    if not isinstance(source_sha, str) or re.fullmatch(r"[0-9a-f]{64}", source_sha) is None:
+        raise Phase8ExecutionError("evaluator source SHA-256 is missing or malformed")
+    identity = {
+        "run_id": run_id,
+        "evaluator_git_commit": str(provenance.get("git_commit", "")),
+        "evaluator_source_sha256": source_sha,
+        "validation_manifest_sha256": manifest_sha,
+        "base_model_revision": BASE_MODEL_REVISION,
+        "lora_checkpoint_sha256": checkpoint_sha,
+    }
+    if (
+        re.fullmatch(r"[0-9a-f]{40}", identity["evaluator_git_commit"]) is None
+        or re.fullmatch(r"[0-9a-f]{64}", manifest_sha) is None
+        or re.fullmatch(r"[0-9a-f]{64}", checkpoint_sha) is None
+    ):
+        raise Phase8ExecutionError("run identity contains malformed Git or artifact hashes")
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return identity, hashlib.sha256(canonical).hexdigest()
 
 
 class Phase8NativeVLLMAdapter(NativeVLLMAdapter):
@@ -203,7 +252,7 @@ def torch_available() -> bool:
     return True
 
 
-def _load_tokenizer_and_config(manifest: dict[str, Any]) -> tuple[Any, BaselineConfig]:
+def _load_tokenizer_and_config(manifest: dict[str, Any], run_id: str) -> tuple[Any, BaselineConfig]:
     from analysis.context_budget import TokenizerUnavailableError, load_tokenizer
 
     raw = yaml.safe_load(BASELINE_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -242,7 +291,7 @@ def _load_tokenizer_and_config(manifest: dict[str, Any]) -> tuple[Any, BaselineC
     raw["run"]["require_reward_variance"] = False
     raw["run"]["min_distinct_rewards"] = 1
     raw["run"]["min_valid_rollouts"] = 200
-    raw["output"]["run_id"] = RUN_ID
+    raw["output"]["run_id"] = validate_run_id(run_id)
     raw["training"]["capture_token_level"] = False
     raw["server"].update(
         {
@@ -346,18 +395,39 @@ def _pair_key(task_id: str, rollout_index: int) -> str:
 
 def _load_complete_pairs(
     run_dir: Path,
+    run_id: str,
     manifest_sha: str,
     *,
     resume: bool,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
-    provenance = _execution_provenance()
+    run_id = validate_run_id(run_id)
+    if run_dir != output_root_for_run_id(run_id):
+        raise Phase8ExecutionError("run directory does not match the selected run ID")
+    if run_dir.is_symlink():
+        raise Phase8ExecutionError(f"refusing a symlinked run directory: {run_dir}")
+    if resume and not run_dir.is_dir():
+        raise Phase8ExecutionError(f"cannot resume a run without its existing output directory: {run_dir}")
+    if not resume and run_dir.exists():
+        raise Phase8ExecutionError(f"new run requires a fresh output directory: {run_dir}")
     pairs_dir = run_dir / "pairs"
-    pairs_dir.mkdir(parents=True, exist_ok=True)
-    if not resume and any(pairs_dir.iterdir()):
-        raise Phase8ExecutionError(f"existing Phase 8 pair artifacts at {pairs_dir}; use --resume")
+    if resume and (not pairs_dir.is_dir() or pairs_dir.is_symlink()):
+        raise Phase8ExecutionError(f"resume pair directory is missing or unsafe: {pairs_dir}")
+
+    provenance = _execution_provenance()
+    checkpoint_sha = verify_phase7_artifacts(REPO_ROOT)["checkpoint_sha256"]
+    identity, identity_sha = _build_run_identity(run_id, manifest_sha, checkpoint_sha, provenance)
     meta_path = run_dir / "run_manifest.json"
-    if meta_path.exists():
+    if resume:
+        if not meta_path.is_file() or meta_path.is_symlink():
+            raise Phase8ExecutionError("--resume requested but no Phase 8 run manifest exists")
         saved = json.loads(meta_path.read_text(encoding="utf-8"))
+        saved_identity = saved.get("run_identity")
+        if (
+            saved.get("run_id") != run_id
+            or not isinstance(saved_identity, dict)
+            or saved_identity.get("run_id") != run_id
+        ):
+            raise Phase8ExecutionError("saved artifacts lack or belong to a different run identity")
         if saved.get("validation_manifest_sha256") != manifest_sha:
             raise Phase8ExecutionError("existing run artifacts use a different validation manifest")
         if (
@@ -369,41 +439,55 @@ def _load_complete_pairs(
             saved.get("base_model") != BASE_MODEL_NAME
             or saved.get("base_revision") != BASE_MODEL_REVISION
             or saved.get("adapter_checkpoint_id") != CHECKPOINT_ID_LORA
-            or saved.get("adapter_sha256") != verify_phase7_artifacts(REPO_ROOT)["checkpoint_sha256"]
+            or saved.get("adapter_sha256") != checkpoint_sha
             or saved.get("arms") != ["base_3b", "phase7_lora_3b"]
             or saved.get("inference_only") is not True
         ):
             raise Phase8ExecutionError("existing run metadata does not match the frozen arm/checkpoint identity")
-        if not resume:
-            raise Phase8ExecutionError("existing Phase 8 run directory; use --resume or a new frozen run identity")
+        if saved.get("run_identity") != identity or saved.get("run_identity_sha256") != identity_sha:
+            raise Phase8ExecutionError("saved run identity digest or bound provenance does not match")
     else:
-        if resume:
-            raise Phase8ExecutionError("--resume requested but no Phase 8 run manifest exists")
-        run_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            run_dir.mkdir(parents=True)
+        except FileExistsError as exc:
+            raise Phase8ExecutionError(f"new run output appeared concurrently: {run_dir}") from exc
         _write_json_atomic(
             meta_path,
             {
-                "run_id": RUN_ID,
+                "run_id": run_id,
+                "run_identity": identity,
+                "run_identity_sha256": identity_sha,
                 "validation_manifest_sha256": manifest_sha,
                 "base_model": BASE_MODEL_NAME,
                 "base_revision": BASE_MODEL_REVISION,
                 "adapter_checkpoint_id": CHECKPOINT_ID_LORA,
-                "adapter_sha256": verify_phase7_artifacts(REPO_ROOT)["checkpoint_sha256"],
+                "adapter_sha256": checkpoint_sha,
                 "arms": ["base_3b", "phase7_lora_3b"],
                 "inference_only": True,
                 "evaluator_git_commit": provenance["git_commit"],
                 "execution_source_sha256": provenance["source_sha256"],
             },
         )
+    if not resume:
+        pairs_dir.mkdir()
 
     failures_path = run_dir / "infrastructure_failures.jsonl"
+    if failures_path.is_symlink():
+        raise Phase8ExecutionError(f"refusing symlinked infrastructure failure log: {failures_path}")
     if failures_path.is_file() and failures_path.stat().st_size:
         raise Phase8ExecutionError("run already has infrastructure-invalid rows; do not retry or analyse")
     existing: dict[str, dict[str, Any]] = {}
     for path in sorted(pairs_dir.glob("*.json")):
+        if path.is_symlink():
+            raise Phase8ExecutionError(f"refusing symlinked pair artifact: {path}")
         payload = json.loads(path.read_text(encoding="utf-8"))
         key = _pair_key(str(payload.get("task_id", "")), int(payload.get("rollout_index", -1)))
-        if path.name != f"{key}.json" or key in existing or payload.get("validation_manifest_sha256") != manifest_sha:
+        if (
+            path.name != f"{key}.json"
+            or key in existing
+            or payload.get("run_id") != run_id
+            or payload.get("validation_manifest_sha256") != manifest_sha
+        ):
             raise Phase8ExecutionError(f"duplicate or mismatched pair artifact: {path}")
         if payload.get("status") != "complete":
             raise Phase8ExecutionError(f"incomplete pair artifact cannot be resumed: {path}")
@@ -418,11 +502,15 @@ def _load_complete_pairs(
         existing[key] = payload
     attempts: dict[str, dict[str, dict[str, Any]]] = {}
     attempts_dir = run_dir / "attempts"
+    if attempts_dir.is_symlink():
+        raise Phase8ExecutionError(f"refusing symlinked attempts directory: {attempts_dir}")
     if attempts_dir.is_dir():
         for path in sorted(attempts_dir.glob("*/*.json")):
+            if path.is_symlink():
+                raise Phase8ExecutionError(f"refusing symlinked attempt artifact: {path}")
             record = json.loads(path.read_text(encoding="utf-8"))
-            if record.get("validation_manifest_sha256") != manifest_sha:
-                raise Phase8ExecutionError(f"attempt artifact manifest mismatch: {path}")
+            if record.get("run_id") != run_id or record.get("validation_manifest_sha256") != manifest_sha:
+                raise Phase8ExecutionError(f"attempt artifact run identity/manifest mismatch: {path}")
             arm = record.get("arm")
             if arm not in {"base_3b", "phase7_lora_3b"}:
                 raise Phase8ExecutionError(f"invalid arm in attempt artifact: {path}")
@@ -466,6 +554,7 @@ def _write_pair(run_dir: Path, payload: dict[str, Any]) -> Path:
 
 def _write_attempt(
     run_dir: Path,
+    run_id: str,
     manifest_sha: str,
     arm: str,
     task_id: str,
@@ -480,6 +569,7 @@ def _write_attempt(
         raise Phase8ExecutionError(f"refusing to overwrite immutable attempt artifact: {path}")
     tmp = path.with_suffix(".json.tmp")
     record = {
+        "run_id": run_id,
         "task_id": task_id,
         "rollout_index": index,
         "sampling_seed": seed,
@@ -505,6 +595,8 @@ def _rebuild_public_traces(run_dir: Path, attempts: dict[str, dict[str, dict[str
             if (record := arm_attempts.get(arm)) is not None
         ]
         path = run_dir / arm / "rollouts.jsonl"
+        if path.parent.is_symlink():
+            raise Phase8ExecutionError(f"refusing symlinked public trace directory: {path.parent}")
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(".rollouts.jsonl.tmp")
         if path.is_symlink():
@@ -522,10 +614,19 @@ def _rebuild_public_traces(run_dir: Path, attempts: dict[str, dict[str, dict[str
         os.replace(tmp, path)
 
 
-def _persist_failure(run_dir: Path, arm: str, outcome: RolloutOutcome, task_id: str, index: int, seed: int) -> None:
+def _persist_failure(
+    run_dir: Path,
+    run_id: str,
+    arm: str,
+    outcome: RolloutOutcome,
+    task_id: str,
+    index: int,
+    seed: int,
+) -> None:
     failure_path = run_dir / "infrastructure_failures.jsonl"
     failure_path.parent.mkdir(parents=True, exist_ok=True)
     record = {
+        "run_id": run_id,
         "task_id": task_id,
         "rollout_index": index,
         "sampling_seed": seed,
@@ -542,7 +643,7 @@ def _persist_failure(run_dir: Path, arm: str, outcome: RolloutOutcome, task_id: 
         os.fsync(handle.fileno())
 
 
-def _check_row_identity(row: dict[str, Any], arm: str, task_id: str, index: int, seed: int) -> None:
+def _check_row_identity(row: dict[str, Any], run_id: str, arm: str, task_id: str, index: int, seed: int) -> None:
     try:
         validate_row(row)
     except TraceError as exc:
@@ -551,6 +652,8 @@ def _check_row_identity(row: dict[str, Any], arm: str, task_id: str, index: int,
     expected_checkpoint = CHECKPOINT_ID_BASE if arm == "base_3b" else CHECKPOINT_ID_LORA
     if (
         row.get("schema_version") != SCHEMA_VERSION
+        or row.get("run_id") != run_id
+        or row.get("rollout_id") != f"{run_id}__{task_id}__r{index:02d}"
         or row.get("task", {}).get("id") != task_id
         or row.get("task", {}).get("split") != "train"
         or agent.get("model") != BASE_MODEL_NAME
@@ -585,10 +688,12 @@ def run_evaluation(
     *,
     pair_limit: int | None,
     resume: bool,
+    run_id: str = RUN_ID,
 ) -> dict[str, Any]:
+    run_id = validate_run_id(run_id)
     manifest_sha = sha256_file(MANIFEST_PATH)
-    run_dir = OUTPUT_ROOT
-    pairs, attempts = _load_complete_pairs(run_dir, manifest_sha, resume=resume)
+    run_dir = output_root_for_run_id(run_id)
+    pairs, attempts = _load_complete_pairs(run_dir, run_id, manifest_sha, resume=resume)
 
     schedule = manifest["seed_schedule"]
     if pair_limit is not None and (pair_limit < 1 or pair_limit > len(schedule)):
@@ -613,6 +718,7 @@ def run_evaluation(
                 raise Phase8ExecutionError(f"pair artifact disagrees with immutable attempt: {key}/{arm}")
             _check_row_identity(
                 payload[arm],
+                run_id,
                 arm,
                 str(planned["task_id"]),
                 int(planned["rollout_index"]),
@@ -625,6 +731,7 @@ def run_evaluation(
                 raise Phase8ExecutionError(f"existing attempt seed disagrees with frozen schedule: {key}/{arm}")
             _check_row_identity(
                 record["trace_row"],
+                run_id,
                 arm,
                 str(planned["task_id"]),
                 int(planned["rollout_index"]),
@@ -645,6 +752,7 @@ def run_evaluation(
             ):
                 raise Phase8ExecutionError(f"arm attempts are not seed-matched for {key}")
             pair = {
+                "run_id": run_id,
                 "task_id": base_record["task_id"],
                 "rollout_index": base_record["rollout_index"],
                 "sampling_seed": base_record["sampling_seed"],
@@ -667,7 +775,7 @@ def run_evaluation(
 
         # Resolve all selected train tasks and tokenizer data before loading the model.
         tasks = {task_id: find_task(task_id, split="train") for task_id in task_ids}
-        tokenizer, cfg = _load_tokenizer_and_config(manifest)
+        tokenizer, cfg = _load_tokenizer_and_config(manifest, run_id)
         if cfg.seed != 42 or cfg.seed_policy != "per_rollout":
             raise Phase8ExecutionError("runtime seed policy differs from frozen schedule")
         import torch
@@ -690,7 +798,7 @@ def run_evaluation(
 
             task = tasks[task_id]
             client = _make_adapter(engine, sampling_params_type, arm, adapter_request, torch)
-            rollout_id = f"{RUN_ID}__{task_id}__r{index:02d}"
+            rollout_id = f"{run_id}__{task_id}__r{index:02d}"
             outcome = run_one_rollout(
                 cfg=cfg,
                 client=client,
@@ -702,16 +810,16 @@ def run_evaluation(
                 checkpoint_id=CHECKPOINT_ID_BASE if arm == "base_3b" else CHECKPOINT_ID_LORA,
             )
             if outcome.infrastructure_failure is not None or outcome.row.get("termination_reason") == "error":
-                _persist_failure(run_dir, arm, outcome, task_id, index, seed)
+                _persist_failure(run_dir, run_id, arm, outcome, task_id, index, seed)
                 raise Phase8ExecutionError(
                     f"invalid rollout; evidence saved; stop without retry: {arm}/{task_id}/{index}"
                 )
             try:
-                _check_row_identity(outcome.row, arm, task_id, index, seed)
+                _check_row_identity(outcome.row, run_id, arm, task_id, index, seed)
             except Phase8ExecutionError:
-                _persist_failure(run_dir, arm, outcome, task_id, index, seed)
+                _persist_failure(run_dir, run_id, arm, outcome, task_id, index, seed)
                 raise
-            record_path = _write_attempt(run_dir, manifest_sha, arm, task_id, index, seed, outcome.row)
+            record_path = _write_attempt(run_dir, run_id, manifest_sha, arm, task_id, index, seed, outcome.row)
             pair_attempts[arm] = {
                 "task_id": task_id,
                 "rollout_index": index,
@@ -725,6 +833,7 @@ def run_evaluation(
             _rebuild_public_traces(run_dir, attempts)
 
         pair = {
+            "run_id": run_id,
             "task_id": task_id,
             "rollout_index": index,
             "sampling_seed": seed,
@@ -744,7 +853,7 @@ def run_evaluation(
     if after_checkpoint_hash != manifest["adapter"]["sha256"]:
         raise Phase8ExecutionError("Phase 7 adapter checkpoint changed during evaluation")
     summary = {
-        "run_id": RUN_ID,
+        "run_id": run_id,
         "validation_manifest_sha256": manifest_sha,
         "planned_pair_count": len(target_schedule),
         "completed_pair_count": len(complete_pairs),
@@ -808,6 +917,12 @@ def run_evaluation(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--run-id",
+        type=_arg_run_id,
+        default=RUN_ID,
+        help="safe, unique run identity; default preserves legacy name",
+    )
     parser.add_argument("--preflight-only", action="store_true")
     parser.add_argument(
         "--execute-inference",
@@ -823,6 +938,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    run_id = validate_run_id(args.run_id)
     if args.preflight_only and args.execute_inference:
         raise Phase8ExecutionError("--preflight-only and --execute-inference are mutually exclusive")
     if not args.preflight_only and not args.execute_inference:
@@ -837,6 +953,7 @@ def main() -> int:
             json.dumps(
                 {
                     "preflight": "passed",
+                    "run_id": run_id,
                     "task_count": len(manifest["task_ids"]),
                     "planned_pairs": len(manifest["seed_schedule"]),
                     "heldout_enabled": False,
@@ -853,7 +970,13 @@ def main() -> int:
     # All preflight reads, hash checks, seal checks and task allowlist checks have
     # completed. From this point on the runtime cannot open or enumerate the sealed tree.
     _install_heldout_path_denial()
-    result = run_evaluation(manifest, _paths, pair_limit=args.pair_limit, resume=args.resume)
+    result = run_evaluation(
+        manifest,
+        _paths,
+        pair_limit=args.pair_limit,
+        resume=args.resume,
+        run_id=run_id,
+    )
     print(json.dumps(result, indent=2))
     return 0
 

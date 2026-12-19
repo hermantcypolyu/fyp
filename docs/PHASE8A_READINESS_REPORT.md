@@ -4,8 +4,10 @@
 
 **The Phase 8 paired execution engine is implemented; one matched pair has run.**
 The first pair is valid but does not constitute a complete evaluation. Resume of
-that run is currently blocked by the execution-source provenance guard. No
-performance conclusion or Phase 8 readiness claim is supported.
+the original `phase8_train_validation_3b_paired_v1` run remains blocked by the
+execution-source provenance guard. A validated `--run-id` option now permits a
+new run under a separate, fresh directory; no performance conclusion or Phase 8
+readiness claim is supported.
 
 ## Verified repository facts
 
@@ -96,9 +98,10 @@ inference.
 - Extended CPU compatibility suite: `45 passed`, including the Phase 8
   protocol/analysis, execution-engine, native vLLM adapter, and Phase 6
   collector regression tests
-- Resume-audit Phase 8 tests: `23 passed`, including completed-pair reuse,
-  invalid/incomplete artifacts, frozen seed/provenance mismatch, duplicate pair
-  identity, and public-trace overwrite protection
+- Phase 8 run-identity, execution, and protocol tests: `30 passed`, including
+  safe CLI parsing/default, fresh-directory isolation, provenance digest binding,
+  completed-pair reuse, invalid/incomplete artifacts, frozen seed/provenance
+  mismatch, duplicate pair identity, and public-trace overwrite protection
 - Full repository CPU suite: new/Phase 8 tests passed; 6 pre-existing historical
   artifact failures remained in the checkout:
   - 2 historical rollout progress-data failures
@@ -107,34 +110,50 @@ inference.
 - Ruff format: changed Python files pass `ruff format --check`
 - Manifest verification: `Phase 8A CPU preflight passed`
 
-## Remaining blockers
+## Run identity and remaining blockers
+
+- `--run-id` defaults to the legacy `phase8_train_validation_3b_paired_v1` name
+  for CLI compatibility. New work must pass a distinct safe ID; the proposed
+  `phase8_train_validation_3b_paired_v2` output directory was confirmed absent
+  during implementation.
+- IDs are restricted to 1-64 lowercase letters/digits, start with a letter,
+  and use underscore-separated segments. Every output path and rollout identity
+  derives from the selected ID. A new run refuses any existing output directory;
+  resume only reads the selected ID's directory and never falls back to another.
+- The run manifest binds the ID to the evaluator Git commit and source SHA-256,
+  frozen validation-manifest SHA-256, pinned base revision, and LoRA checkpoint
+  SHA-256. Resume re-verifies these values and rejects mismatches. Attempt, pair,
+  failure, and public trace identities carry the same run ID.
+- The original v1 run remains immutable and cannot be resumed with changed
+  evaluator provenance. The v2 run-ID change does not rewrite, migrate, or
+  resume those artifacts.
 
 - 199 of 200 matched pairs remain.
 - The saved run manifest pins commit `c7fd8e5d513889d3fbad48d97e94284ec50cba71`.
   The current evaluator source hash differs at `scripts/evaluate_phase8.py`.
-  The CLI will reject resume; committing the changed source would also change
-  the pinned execution commit. Do not bypass these checks or edit the existing
-  results. Continuation requires an explicitly approved provenance-safe plan.
+  The CLI rejects resume; do not bypass these checks or edit the existing
+  results. A fresh run is a separate experiment and will have its own provenance.
 - GPU 0 visibility, local vLLM version, and model-load compatibility are not
   re-verified in this audit.
 - Held-out evaluation remains sealed and must not be run during Phase 8A.
 - No complete Phase 8 result or improvement claim exists.
 
-## Exact next GPU 0 preflight command
+## Exact fresh one-pair GPU 0 verification command
 
-Run this only after implementation is committed and the host is ready for a
-read-only preflight:
+Run only after the implementation is committed and GPU 0 inference is separately
+authorized. This does not resume v1, and is only a one-pair inference smoke test,
+not the complete Phase 8 evaluation:
 
 ```bash
 cd /home/hermanyeung/fyp-phase7-tracked && \
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-  uv run python scripts/evaluate_phase8.py --preflight-only --require-clean-git
+  uv run python scripts/evaluate_phase8.py --execute-inference \
+    --run-id phase8_train_validation_3b_paired_v2 --pair-limit 1 --require-clean-git
 ```
 
-## Resume command status
+## Existing-run resume status
 
 **There is no safe command to resume the existing run in the current state.**
-The standard full-run command would be
-`scripts/evaluate_phase8.py --execute-inference --resume --require-clean-git`,
-but the clean-tree and execution-source provenance guards must reject it.
-Do not run it or alter the saved manifest/results to force continuation.
+Do not pass `--resume` with v2; it has no existing run directory. The old v1
+artifacts remain blocked by the provenance mismatch. Do not alter the saved
+manifest/results to force continuation.
