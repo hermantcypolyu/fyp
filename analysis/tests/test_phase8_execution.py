@@ -974,11 +974,10 @@ def test_public_trace_mismatch_is_not_overwritten(monkeypatch, tmp_path):
     assert public_path.read_bytes() == original_bytes
 
 
-def test_direct_gpu_entry_points_require_separate_authorization(monkeypatch):
-    monkeypatch.setattr(evaluator, "GPU0_INFERENCE_AUTHORIZATION_GRANTED", False)
-    with pytest.raises(evaluator.Phase8ExecutionError, match="pending separate authorization"):
-        evaluator._load_engine({}, {})
-    with pytest.raises(evaluator.Phase8ExecutionError, match="pending separate authorization"):
+def test_direct_gpu_entry_points_require_external_authorization(monkeypatch):
+    with pytest.raises(evaluator.Phase8ExecutionError, match="externally issued authorization"):
+        evaluator._load_engine({}, {}, authorization_file=None)
+    with pytest.raises(evaluator.Phase8ExecutionError, match="externally issued authorization"):
         evaluator.run_evaluation(
             {},
             {},

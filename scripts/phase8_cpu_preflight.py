@@ -233,9 +233,12 @@ def _hash_input_file_at(parent_fd: int, name: str, relative_path: str, expected_
         raise Phase8ProtocolError(f"cannot safely open evaluation input: {relative_path}") from exc
     try:
         opened_stat = os.fstat(fd)
-        if not stat.S_ISREG(opened_stat.st_mode) or (opened_stat.st_dev, opened_stat.st_ino) != (
-            expected_stat.st_dev,
-            expected_stat.st_ino,
+        if (
+            not stat.S_ISREG(opened_stat.st_mode)
+            or (opened_stat.st_dev, opened_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino)
+            or opened_stat.st_size != expected_stat.st_size
+            or opened_stat.st_mtime_ns != expected_stat.st_mtime_ns
+            or opened_stat.st_ctime_ns != expected_stat.st_ctime_ns
         ):
             raise Phase8ProtocolError(f"evaluation input changed while opening: {relative_path}")
         digest = hashlib.sha256()
@@ -272,71 +275,145 @@ def _hash_evaluation_inputs(
         root_fd = os.open(root, flags)
     except OSError as exc:
         raise Phase8ProtocolError(f"evaluation repository root is not a real directory: {root}") from exc
-    files: dict[str, str] = {}
 
-    def add_file(parent_fd: int, name: str, relative_path: str, info: os.stat_result) -> None:
-        if relative_path in files:
-            raise Phase8ProtocolError(f"duplicate evaluation input path: {relative_path}")
-        files[relative_path] = _hash_input_file_at(parent_fd, name, relative_path, info)
+    def signature(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+        return (
+            stat.S_IFMT(info.st_mode),
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
 
-    def walk_task_tree(directory_fd: int, relative_directory: str) -> None:
-        try:
-            with os.scandir(directory_fd) as entries:
-                names = sorted(entry.name for entry in entries)
-        except OSError as exc:
-            raise Phase8ProtocolError(f"cannot enumerate evaluation task input: {relative_directory}") from exc
-        for name in names:
-            relative_path = f"{relative_directory}/{name}"
+    def collect_inventory() -> tuple[dict[str, tuple[int, int, int, int, int, int]], dict[str, os.stat_result]]:
+        inventory: dict[str, tuple[int, int, int, int, int, int]] = {}
+        file_stats: dict[str, os.stat_result] = {}
+
+        def record_entry(relative_path: str, info: os.stat_result) -> None:
+            current = signature(info)
+            previous = inventory.get(relative_path)
+            if previous is not None and previous != current:
+                raise Phase8ProtocolError(f"evaluation input path changed while enumerating: {relative_path}")
+            inventory[relative_path] = current
+
+        def record_directory(relative_path: str, fd: int) -> None:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise Phase8ProtocolError(f"evaluation input directory changed type: {relative_path}")
+            record_entry(relative_path, info)
+
+        def open_parent(parts: tuple[str, ...], display_path: str) -> int:
+            current_fd = os.dup(root_fd)
+            prefix: list[str] = []
             try:
-                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-            except OSError as exc:
-                raise Phase8ProtocolError(f"cannot inspect evaluation task input: {relative_path}") from exc
-            if stat.S_ISLNK(info.st_mode):
-                raise Phase8ProtocolError(f"symlinked evaluation task input is forbidden: {relative_path}")
-            if stat.S_ISDIR(info.st_mode):
-                child_fd = _open_input_directory(directory_fd, name, relative_path)
-                try:
-                    child_info = os.fstat(child_fd)
-                    if (child_info.st_dev, child_info.st_ino) != (info.st_dev, info.st_ino):
-                        raise Phase8ProtocolError(f"evaluation task directory changed while walking: {relative_path}")
-                    walk_task_tree(child_fd, relative_path)
-                finally:
-                    os.close(child_fd)
-            elif stat.S_ISREG(info.st_mode):
-                add_file(directory_fd, name, relative_path, info)
-            else:
-                raise Phase8ProtocolError(f"special evaluation task input is forbidden: {relative_path}")
+                for component in parts:
+                    prefix.append(component)
+                    next_fd = _open_input_directory(current_fd, component, display_path)
+                    os.close(current_fd)
+                    current_fd = next_fd
+                    record_directory("/".join(prefix), current_fd)
+                return current_fd
+            except Exception:
+                os.close(current_fd)
+                raise
 
-    try:
+        def record_file(parent_fd: int, name: str, relative_path: str) -> None:
+            try:
+                info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except OSError as exc:
+                raise Phase8ProtocolError(f"cannot inspect evaluation input: {relative_path}") from exc
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                raise Phase8ProtocolError(f"evaluation input is a symlink or special file: {relative_path}")
+            record_entry(relative_path, info)
+            file_stats[relative_path] = info
+
+        def walk_task_tree(directory_fd: int, relative_directory: str) -> None:
+            before = os.fstat(directory_fd)
+            record_directory(relative_directory, directory_fd)
+            try:
+                with os.scandir(directory_fd) as entries:
+                    names = sorted(entry.name for entry in entries)
+            except OSError as exc:
+                raise Phase8ProtocolError(f"cannot enumerate evaluation task input: {relative_directory}") from exc
+            for name in names:
+                relative_path = f"{relative_directory}/{name}"
+                try:
+                    info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                except OSError as exc:
+                    raise Phase8ProtocolError(f"cannot inspect evaluation task input: {relative_path}") from exc
+                if stat.S_ISLNK(info.st_mode):
+                    raise Phase8ProtocolError(f"symlinked evaluation task input is forbidden: {relative_path}")
+                if stat.S_ISDIR(info.st_mode):
+                    child_fd = _open_input_directory(directory_fd, name, relative_path)
+                    try:
+                        if signature(os.fstat(child_fd)) != signature(info):
+                            raise Phase8ProtocolError(
+                                f"evaluation task directory changed while walking: {relative_path}"
+                            )
+                        walk_task_tree(child_fd, relative_path)
+                    finally:
+                        os.close(child_fd)
+                elif stat.S_ISREG(info.st_mode):
+                    record_entry(relative_path, info)
+                    file_stats[relative_path] = info
+                else:
+                    raise Phase8ProtocolError(f"special evaluation task input is forbidden: {relative_path}")
+            if signature(os.fstat(directory_fd)) != signature(before):
+                raise Phase8ProtocolError(f"evaluation task directory changed while enumerating: {relative_directory}")
+
         for relative_path in sorted(runtime_paths):
             parts = _validate_input_relative_path(relative_path)
             if not parts:
                 raise Phase8ProtocolError(f"runtime input path is empty: {relative_path}")
-            parent_fd = _open_input_parent(root_fd, parts[:-1], relative_path)
+            parent_fd = open_parent(parts[:-1], relative_path)
             try:
-                try:
-                    info = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
-                except OSError as exc:
-                    raise Phase8ProtocolError(f"required runtime input is missing: {relative_path}") from exc
-                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                    raise Phase8ProtocolError(f"runtime input is a symlink or special file: {relative_path}")
-                add_file(parent_fd, parts[-1], relative_path, info)
+                record_file(parent_fd, parts[-1], relative_path)
             finally:
                 os.close(parent_fd)
 
         for task_id in sorted(task_ids):
             relative_directory = f"benchmark/tasks/train/{task_id}"
-            task_fd = _open_input_parent(root_fd, _validate_input_relative_path(relative_directory), relative_directory)
+            task_fd = open_parent(_validate_input_relative_path(relative_directory), relative_directory)
             try:
                 walk_task_tree(task_fd, relative_directory)
             finally:
                 os.close(task_fd)
+        return inventory, file_stats
+
+    try:
+        inventory_before, file_stats = collect_inventory()
+        hashes: dict[str, str] = {}
+        for relative_path, expected_stat in sorted(file_stats.items()):
+            parts = _validate_input_relative_path(relative_path)
+            parent_fd = _open_input_parent(root_fd, parts[:-1], relative_path)
+            try:
+                hashes[relative_path] = _hash_input_file_at(
+                    parent_fd,
+                    parts[-1],
+                    relative_path,
+                    expected_stat,
+                )
+            finally:
+                os.close(parent_fd)
+        inventory_after, _ = collect_inventory()
+        if inventory_before != inventory_after:
+            raise Phase8ProtocolError("evaluation input inventory changed while fingerprinting")
+        try:
+            reopened_root_fd = os.open(root, flags)
+        except OSError as exc:
+            raise Phase8ProtocolError("evaluation repository root changed while fingerprinting") from exc
+        try:
+            before_root = os.fstat(root_fd)
+            after_root = os.fstat(reopened_root_fd)
+            if (before_root.st_dev, before_root.st_ino) != (after_root.st_dev, after_root.st_ino):
+                raise Phase8ProtocolError("evaluation repository root changed while fingerprinting")
+        finally:
+            os.close(reopened_root_fd)
     finally:
         os.close(root_fd)
 
-    if len(files) != len(set(files)):
-        raise Phase8ProtocolError("duplicate canonical paths in evaluation input fingerprint")
-    return dict(sorted(files.items()))
+    return dict(sorted(hashes.items()))
 
 
 def _evaluation_inputs_record(

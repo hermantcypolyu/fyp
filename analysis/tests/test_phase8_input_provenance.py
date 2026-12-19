@@ -114,3 +114,26 @@ def test_special_task_input_is_rejected(tmp_path):
 
     with pytest.raises(preflight.Phase8ProtocolError, match="special evaluation task input"):
         _record(root)
+
+
+def test_task_tree_membership_change_during_hashing_is_rejected(monkeypatch, tmp_path):
+    root = _repository(tmp_path)
+    original_hash = preflight._hash_input_file_at
+    injected = False
+
+    def add_task_file_during_hashing(parent_fd, name, relative_path, expected_stat):
+        nonlocal injected
+        digest = original_hash(parent_fd, name, relative_path, expected_stat)
+        if not injected:
+            (root / "benchmark/tasks/train/task_a/repo/src/concurrent.py").write_text(
+                "ADDED_DURING_HASH = True\n",
+                encoding="utf-8",
+            )
+            injected = True
+        return digest
+
+    monkeypatch.setattr(preflight, "_hash_input_file_at", add_task_file_during_hashing)
+    with pytest.raises(preflight.Phase8ProtocolError, match="inventory changed"):
+        _record(root)
+
+    assert injected

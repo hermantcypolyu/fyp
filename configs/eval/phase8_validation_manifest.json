@@ -5,7 +5,7 @@
   "created_utc": "2026-12-19T13:31:50Z",
   "provenance": {
     "scheme": "phase8_source_files_sha256_v2",
-    "implementation_base_commit": "bde0b22df3c6430a82e2ce5c468d2eda564ce31a",
+    "implementation_base_commit": "ed6af13cf1a837a221750346565b843c9e831819",
     "implementation_sources_sha256": {
       "analysis/context_budget.py": "da23b0ade2b912cc3edcd9d97460c28bcd3dd79a0ecbee0fae06f4d20fa37fd2",
       "analysis/phase8_evaluation.py": "3f5d7073586d30e571f264457bbc29f982981299e6ac3bd4ea9ee3f859d80707",
@@ -33,8 +33,8 @@
       "rewards/compose.py": "9af950c37fac66f3c06e1dcaf666beac769dce6dac371373fb074596b7170197",
       "scripts/check_heldout_seal.py": "1b4acaf39e50b79a7aab9b7cfd00f56a4513b8e5361996d3d45f626677f5e38a",
       "scripts/collect_baseline_rollouts.py": "9fd5d7aad146bec947f0cc676640446f1d98a21c395e1e7ade84ae016ddeb22e",
-      "scripts/evaluate_phase8.py": "3fe015426edaee4f86b185f38aa7105c4eea3ad93e36a7079fd2f7e5b9bba26e",
-      "scripts/phase8_cpu_preflight.py": "e6e40e086866cf02337f196b4cc296610cb06276a97294afe5365ccb303bcca8",
+      "scripts/evaluate_phase8.py": "c3c580923e6f17fe86323f4d54dca97ba474c6cffe6b18d94b5d073fa33bb15e",
+      "scripts/phase8_cpu_preflight.py": "3975ad8dba684725a918dceb01325fac0742f88193839859e5f532d965297b78",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
       "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
@@ -364,13 +364,13 @@
       "rewards/compose.py": "9af950c37fac66f3c06e1dcaf666beac769dce6dac371373fb074596b7170197",
       "scripts/check_heldout_seal.py": "1b4acaf39e50b79a7aab9b7cfd00f56a4513b8e5361996d3d45f626677f5e38a",
       "scripts/collect_baseline_rollouts.py": "9fd5d7aad146bec947f0cc676640446f1d98a21c395e1e7ade84ae016ddeb22e",
-      "scripts/evaluate_phase8.py": "3fe015426edaee4f86b185f38aa7105c4eea3ad93e36a7079fd2f7e5b9bba26e",
-      "scripts/phase8_cpu_preflight.py": "e6e40e086866cf02337f196b4cc296610cb06276a97294afe5365ccb303bcca8",
+      "scripts/evaluate_phase8.py": "c3c580923e6f17fe86323f4d54dca97ba474c6cffe6b18d94b5d073fa33bb15e",
+      "scripts/phase8_cpu_preflight.py": "3975ad8dba684725a918dceb01325fac0742f88193839859e5f532d965297b78",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
       "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
     },
-    "sha256": "efa6f74ad2a42066ae107f2ff8f783cc557b6f174b997daa388d3fcb96d4f186"
+    "sha256": "0bb7e6490e168631c56be7252298cb2f4dbc6d105f71218db5ac11ce4cc1f7dc"
   },
   "benchmark_train_allowlist_sha256": "fec0445bf806f7d642a0f40228098d9bdb29891e897867121c755caff975365e",
   "base_model": {

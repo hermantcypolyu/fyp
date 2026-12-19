@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -69,7 +70,8 @@ VLLM_VERSION = "0.6.1.post2"
 RUN_ID = PHASE8_RUN_ID
 CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
 CHECKPOINT_ID_LORA = "phase7-one-step-lora"
-GPU0_INFERENCE_AUTHORIZATION_GRANTED = False
+GPU_AUTHORIZATION_SCHEMA = "phase8_gpu_authorization_v1"
+GPU_AUTHORIZATION_PURPOSE = "phase8_v3_inference"
 
 
 class Phase8ExecutionError(RuntimeError):
@@ -140,13 +142,6 @@ class Phase8NativeVLLMAdapter(NativeVLLMAdapter):
             return super().create_chat_completion(**kwargs)
 
 
-def _require_gpu0_inference_authorization() -> None:
-    if not GPU0_INFERENCE_AUTHORIZATION_GRANTED:
-        raise Phase8ExecutionError(
-            "GPU 0 inference remains blocked pending separate authorization; --execute-inference is not authorization"
-        )
-
-
 def _git_status_clean() -> None:
     result = subprocess.run(
         ["git", "status", "--porcelain"],
@@ -175,6 +170,143 @@ def _execution_provenance() -> dict[str, Any]:
         "git_commit": result.stdout.strip(),
         "source_sha256": {path: sha256_file(REPO_ROOT / path) for path in PROVENANCE_SOURCE_PATHS},
     }
+
+
+def _read_root_issued_authorization(path: Path) -> dict[str, Any]:
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or path == Path("/"):
+        raise Phase8ExecutionError("GPU authorization must be an absolute path without traversal")
+    try:
+        path.relative_to(REPO_ROOT)
+    except ValueError:
+        pass
+    else:
+        raise Phase8ExecutionError("GPU authorization must be stored outside the evaluation repository")
+    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise Phase8ExecutionError("GPU authorization requires POSIX no-follow filesystem access")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    current_fd = os.open("/", flags)
+    file_fd: int | None = None
+    try:
+        root_info = os.fstat(current_fd)
+        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0:
+            raise Phase8ExecutionError("GPU authorization filesystem root is not trusted")
+        for component in path.parts[1:-1]:
+            next_fd = os.open(component, flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+            info = os.fstat(current_fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
+                raise Phase8ExecutionError("GPU authorization parent directories must be root-owned and non-writable")
+
+        file_fd = os.open(
+            path.parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=current_fd,
+        )
+        info = os.fstat(file_fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) & 0o222
+            or not stat.S_IMODE(info.st_mode) & 0o400
+        ):
+            raise Phase8ExecutionError("GPU authorization must be a root-owned, read-only regular file")
+        chunks = []
+        size = 0
+        while block := os.read(file_fd, 16_384):
+            size += len(block)
+            if size > 65_536:
+                raise Phase8ExecutionError("GPU authorization file exceeds the 64 KiB limit")
+            chunks.append(block)
+        final_info = os.fstat(file_fd)
+        entry = os.stat(path.parts[-1], dir_fd=current_fd, follow_symlinks=False)
+        if (
+            (final_info.st_dev, final_info.st_ino) != (info.st_dev, info.st_ino)
+            or final_info.st_size != info.st_size
+            or final_info.st_mtime_ns != info.st_mtime_ns
+            or final_info.st_ctime_ns != info.st_ctime_ns
+            or not stat.S_ISREG(entry.st_mode)
+            or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino)
+        ):
+            raise Phase8ExecutionError("GPU authorization changed while being read")
+        try:
+            record = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise Phase8ExecutionError("GPU authorization is not valid UTF-8 JSON") from exc
+        if not isinstance(record, dict):
+            raise Phase8ExecutionError("GPU authorization must be a JSON object")
+        return record
+    except OSError as exc:
+        raise Phase8ExecutionError(f"cannot safely read external GPU authorization: {path}") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        os.close(current_fd)
+
+
+def _validate_gpu_authorization_record(
+    record: Any,
+    *,
+    evaluation_commit: str,
+    manifest_sha256: str,
+    evaluation_inputs_sha256: str,
+) -> None:
+    required = {
+        "schema": GPU_AUTHORIZATION_SCHEMA,
+        "approved": True,
+        "evaluation_commit": evaluation_commit,
+        "validation_manifest_sha256": manifest_sha256,
+        "evaluation_inputs_sha256": evaluation_inputs_sha256,
+        "gpu_index": 0,
+        "purpose": GPU_AUTHORIZATION_PURPOSE,
+    }
+    if not isinstance(record, dict) or set(record) != {*required, "operator_approval"}:
+        raise Phase8ExecutionError("GPU authorization fields are missing, extra, or malformed")
+    if type(record.get("approved")) is not bool or record["approved"] is not True:
+        raise Phase8ExecutionError("GPU authorization does not contain explicit operator approval")
+    if type(record.get("gpu_index")) is not int or record["gpu_index"] != 0:
+        raise Phase8ExecutionError("GPU authorization is not bound to GPU index 0")
+    operator_approval = record.get("operator_approval")
+    if not isinstance(operator_approval, str) or not operator_approval.strip():
+        raise Phase8ExecutionError("GPU authorization lacks an explicit operator approval record")
+    for field, expected in required.items():
+        if record.get(field) != expected:
+            raise Phase8ExecutionError(f"GPU authorization {field} does not match this evaluation")
+
+
+def _authorize_gpu0_inference(authorization_file: Path | None, manifest: dict[str, Any]) -> None:
+    if authorization_file is None:
+        raise Phase8ExecutionError(
+            "GPU inference requires an externally issued authorization file; --execute-inference is not approval"
+        )
+    try:
+        verify_manifest(manifest)
+    except Phase8ProtocolError as exc:
+        raise Phase8ExecutionError(f"cannot authorize an invalid validation manifest: {exc}") from exc
+    _git_status_clean()
+    disk_manifest_bytes = secure_read_optional_bytes_beneath(MANIFEST_PATH, root=REPO_ROOT)
+    if disk_manifest_bytes is None:
+        raise Phase8ExecutionError("validation manifest is missing from the evaluation checkout")
+    try:
+        disk_manifest = json.loads(disk_manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Phase8ExecutionError("validation manifest is not valid UTF-8 JSON") from exc
+    if disk_manifest != manifest:
+        raise Phase8ExecutionError("supplied manifest differs from the frozen validation manifest")
+    evaluation_inputs = manifest.get("evaluation_inputs")
+    evaluation_inputs_sha256 = evaluation_inputs.get("sha256") if isinstance(evaluation_inputs, dict) else None
+    if not isinstance(evaluation_inputs_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", evaluation_inputs_sha256) is None:
+        raise Phase8ExecutionError("validation manifest evaluation-input digest is malformed")
+    commit = _execution_provenance()["git_commit"]
+    _validate_gpu_authorization_record(
+        _read_root_issued_authorization(Path(authorization_file)),
+        evaluation_commit=commit,
+        manifest_sha256=hashlib.sha256(disk_manifest_bytes).hexdigest(),
+        evaluation_inputs_sha256=evaluation_inputs_sha256,
+    )
 
 
 def _install_heldout_path_denial() -> None:
@@ -399,8 +531,29 @@ def _freeze_engine_model(engine: Any) -> None:
             raise Phase8ExecutionError("vLLM model has a trainable parameter")
 
 
-def _load_engine(manifest: dict[str, Any], paths: dict[str, Path]) -> tuple[Any, Any, Any]:
-    _require_gpu0_inference_authorization()
+def _load_engine(
+    manifest: dict[str, Any],
+    paths: dict[str, Path],
+    *,
+    authorization_file: Path | None,
+) -> tuple[Any, Any, Any]:
+    _authorize_gpu0_inference(authorization_file, manifest)
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
+        raise Phase8ExecutionError("authorized inference still requires CUDA_VISIBLE_DEVICES=0 exactly")
+    if not torch_available():
+        raise Phase8ExecutionError("PyTorch is required at the authorized inference boundary")
+    import torch
+
+    if torch.cuda.device_count() != 1 or not torch.cuda.is_available() or torch.cuda.current_device() != 0:
+        raise Phase8ExecutionError("authorized inference must expose exactly physical GPU 0")
+    if "base" not in paths or "adapter" not in paths:
+        raise Phase8ExecutionError("authorized inference paths are incomplete")
+    expected_base = Path(manifest["base_model"]["local_path"])
+    expected_adapter = REPO_ROOT / CHECKPOINT_RELATIVE
+    if Path(os.path.abspath(paths["base"])) != Path(os.path.abspath(expected_base)) or Path(
+        os.path.abspath(paths["adapter"])
+    ) != Path(os.path.abspath(expected_adapter)):
+        raise Phase8ExecutionError("authorized inference paths differ from the frozen model/checkpoint")
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest
 
@@ -977,10 +1130,13 @@ def run_evaluation(
     pair_limit: int | None,
     resume: bool,
     run_id: str = RUN_ID,
+    authorization_file: Path | None = None,
 ) -> dict[str, Any]:
     run_id = validate_run_id(run_id)
-    if not resume:
-        _require_gpu0_inference_authorization()
+    if not resume and authorization_file is None:
+        raise Phase8ExecutionError(
+            "GPU inference requires an externally issued authorization file; --execute-inference is not approval"
+        )
     if (
         manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
         or manifest.get("manifest_version") != 3
@@ -991,6 +1147,8 @@ def run_evaluation(
         verify_manifest(manifest)
     except Phase8ProtocolError as exc:
         raise Phase8ExecutionError(f"validation manifest or evaluation inputs are invalid: {exc}") from exc
+    if not resume:
+        _authorize_gpu0_inference(authorization_file, manifest)
     context_policy = manifest.get("context_policy")
     if (
         not isinstance(context_policy, dict)
@@ -1097,7 +1255,7 @@ def run_evaluation(
     ]
     task_ids = sorted({str(entry["task_id"]) for entry in missing_schedule})
     if task_ids:
-        _require_gpu0_inference_authorization()
+        _authorize_gpu0_inference(authorization_file, manifest)
         from envs.coding_env.session import find_task
 
         # Resolve all selected train tasks and tokenizer data before loading the model.
@@ -1107,7 +1265,11 @@ def run_evaluation(
             raise Phase8ExecutionError("runtime seed policy differs from frozen schedule")
         import torch
 
-        engine, sampling_params_type, adapter_request = _load_engine(manifest, paths)
+        engine, sampling_params_type, adapter_request = _load_engine(
+            manifest,
+            paths,
+            authorization_file=authorization_file,
+        )
         _install_heldout_path_denial()
 
     for entry in missing_schedule:
@@ -1335,6 +1497,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="request inference execution (still blocked until separate GPU authorization is granted)",
     )
+    parser.add_argument(
+        "--authorization-file",
+        type=Path,
+        default=None,
+        help="root-issued, read-only authorization artifact bound to this exact evaluation",
+    )
     parser.add_argument("--require-clean-git", action="store_true")
     parser.add_argument("--pair-limit", type=int, default=None, help="execute a prefix of the frozen pair schedule")
     parser.add_argument("--resume", action="store_true", help="reuse complete pairs; never retry invalid rows")
@@ -1349,12 +1517,23 @@ def main() -> int:
         raise Phase8ExecutionError("--preflight-only and --execute-inference are mutually exclusive")
     if not args.preflight_only and not args.execute_inference:
         raise Phase8ExecutionError("GPU inference requires explicit --execute-inference authorization")
-    if args.execute_inference:
-        _require_gpu0_inference_authorization()
+    if args.execute_inference and args.authorization_file is None:
+        raise Phase8ExecutionError("--execute-inference also requires --authorization-file")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     if args.require_clean_git:
         _git_status_clean()
+    if args.execute_inference:
+        authorization_manifest_bytes = secure_read_optional_bytes_beneath(MANIFEST_PATH, root=REPO_ROOT)
+        if authorization_manifest_bytes is None:
+            raise Phase8ExecutionError("validation manifest is missing from the evaluation checkout")
+        try:
+            authorization_manifest = json.loads(authorization_manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise Phase8ExecutionError("validation manifest is not valid UTF-8 JSON") from exc
+        if not isinstance(authorization_manifest, dict):
+            raise Phase8ExecutionError("validation manifest must be a JSON object")
+        _authorize_gpu0_inference(args.authorization_file, authorization_manifest)
     manifest, _paths = _check_host_preconditions()
     if args.preflight_only:
         print(
@@ -1384,6 +1563,7 @@ def main() -> int:
         pair_limit=args.pair_limit,
         resume=args.resume,
         run_id=run_id,
+        authorization_file=args.authorization_file,
     )
     print(json.dumps(result, indent=2))
     return 0
