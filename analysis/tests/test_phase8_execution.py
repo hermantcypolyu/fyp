@@ -386,6 +386,18 @@ def test_heldout_path_denial_normalizes_absolute_and_traversal_paths():
     assert not evaluator._is_denied_heldout_path("benchmark/tasks/train/task-a/task.yaml")
 
 
+def test_heldout_path_denial_rejects_symlink_aliases(monkeypatch, tmp_path):
+    root = tmp_path / "workspace"
+    heldout = root / "benchmark/tasks/heldout"
+    heldout.mkdir(parents=True)
+    train = root / "benchmark/tasks/train"
+    train.mkdir(parents=True)
+    (train / "linked-tasks").symlink_to(heldout, target_is_directory=True)
+    monkeypatch.setattr(evaluator, "REPO_ROOT", root)
+
+    assert evaluator._is_denied_heldout_path("benchmark/tasks/train/linked-tasks/task.yaml")
+
+
 def test_trace_identity_uses_v3_fields_without_extending_public_schema():
     row = _trace_row("task-a", "phase7_lora_3b", 0, 123)
 

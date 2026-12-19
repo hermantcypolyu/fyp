@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -184,27 +185,41 @@ def _execution_provenance() -> dict[str, Any]:
 
 def _install_heldout_path_denial() -> None:
     """Deny runtime filesystem operations naming the sealed held-out task tree."""
+    audit_state = threading.local()
 
     def guard(event: str, args: tuple[Any, ...]) -> None:
-        if event not in {"open", "os.listdir", "os.scandir", "os.stat", "os.chdir"} or not args:
+        if (
+            getattr(audit_state, "checking_path", False)
+            or event not in {"open", "os.listdir", "os.scandir", "os.stat", "os.chdir"}
+            or not args
+        ):
             return
         path_arg = args[0]
         if not isinstance(path_arg, (str, bytes, os.PathLike)):
             return
-        if _is_denied_heldout_path(path_arg):
+        audit_state.checking_path = True
+        try:
+            denied = _is_denied_heldout_path(path_arg)
+        finally:
+            audit_state.checking_path = False
+        if denied:
             raise PermissionError("Phase 8 evaluator denies access to benchmark/tasks/heldout")
 
     sys.addaudithook(guard)
 
 
 def _is_denied_heldout_path(path_value: str | bytes | os.PathLike[str]) -> bool:
-    heldout = Path(os.path.abspath(REPO_ROOT / "benchmark" / "tasks" / "heldout"))
+    heldout = REPO_ROOT / "benchmark" / "tasks" / "heldout"
     value = os.fsdecode(os.fspath(path_value))
     path = Path(value)
     if not path.is_absolute():
         path = REPO_ROOT / path
-    normalized = Path(os.path.abspath(os.path.normpath(path)))
-    return normalized == heldout or heldout in normalized.parents
+    try:
+        resolved_heldout = heldout.resolve(strict=False)
+        resolved_path = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return True
+    return resolved_path == resolved_heldout or resolved_heldout in resolved_path.parents
 
 
 def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
