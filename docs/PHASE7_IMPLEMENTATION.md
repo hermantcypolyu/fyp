@@ -68,6 +68,11 @@ tensor equality after reload, and a bounded deterministic post-reload greedy
 inference digest. This inference is a checkpoint-integrity probe. It is not
 held-out evaluation and it does not generate a new rollout.
 
+During training-time rescoring, the Qwen2 model computes vocabulary logits only
+for the positions needed to score sampled generation tokens. This avoids
+materializing unused prompt-position logits while preserving the same token
+log-probabilities and gradients.
+
 No Phase 7 run is represented by the source archive. A fresh 3B rollout capture
 is therefore required unless the original private token-level artifact can be
 retrieved and independently hash-verified.

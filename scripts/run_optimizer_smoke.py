@@ -281,20 +281,19 @@ def current_generation_log_probs(
         device=device,
     )
 
-    outputs = model(
-        input_ids=input_ids,
-        use_cache=False,
-    )
-
     prompt_length = len(prompt_token_ids)
     generation_length = len(generation_token_ids)
 
-    # Token at sequence position n is predicted by logits at n - 1.
-    generation_logits = outputs.logits[
-        0,
-        prompt_length - 1 : prompt_length + generation_length - 1,
-        :,
-    ]
+    # Include the context position that predicts the first generated token.
+    outputs = model(
+        input_ids=input_ids,
+        use_cache=False,
+        num_logits_to_keep=generation_length + 1,
+    )
+
+    # Qwen2 returns the last `generation_length + 1` positions. The first
+    # predicts generation token 0; the final position predicts no sampled token.
+    generation_logits = outputs.logits[0, :generation_length, :]
 
     if generation_logits.shape[0] != generation_length:
         raise RuntimeError("Current-logprob extraction produced the wrong number of generation positions.")
