@@ -1,0 +1,62 @@
+meta:
+  name: phase8_train_only_validation
+  phase: "8A"
+  status: CPU_INFRASTRUCTURE
+  heldout_enabled: false
+  training_enabled: false
+  checkpoint_mutation_enabled: false
+
+model:
+  name: Qwen/Qwen2.5-Coder-3B-Instruct
+  revision: 488639f1ff808d1d3d0ba301aef8c11461451ec5
+  local_path: /home/hermanyeung/models/qwen2.5-coder-3b-phase7
+  dtype: bfloat16
+  load_in_4bit: false
+
+arms:
+  - base_3b
+  - phase7_lora_3b
+
+adapter:
+  path: results/phase7/phase7_grpo_feasibility_20261219_training_step2/checkpoint
+  sha256: 073e609435a14d7edcd53974028714b61dd5eb4f63398d1fd0376a5d1e3b388b
+  merge: false
+
+prompt:
+  version: baseline_phase6_v1
+
+tools:
+  version: coding_env_tools_v3
+  source: envs/coding_env/tools.py
+
+verifier:
+  entrypoint: envs.coding_env.verifier.verify_sandbox
+  source: envs/coding_env/verifier.py
+
+reward:
+  live: reward_v1
+  analysed: reward_v2
+  source: rewards/compose.py
+
+sampling:
+  temperature: 1.0
+  top_p: 1.0
+  base_seed: 42
+  seed_policy: per_rollout
+  seed_derivation: sha256_u32_v1
+  rollouts_per_task: 8
+
+episode:
+  transport: direct
+  timeout_s_per_rollout: 900
+
+tasks:
+  split: train
+  heldout_enabled: false
+  manifest: configs/eval/phase8_validation_manifest.json
+
+guards:
+  no_gpu_inference: true
+  no_gpu_training: true
+  gpu_visible_devices: "0"
+  no_seven_b: true

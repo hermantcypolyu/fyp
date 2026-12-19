@@ -1,0 +1,1143 @@
+{
+  "manifest_kind": "phase8_train_only_validation",
+  "manifest_version": 1,
+  "created_utc": "2026-12-19T13:31:50Z",
+  "git_commit": "6093454e261b88c0738f02a0bb3aeab1cbc0988b",
+  "config": {
+    "path": "configs/eval/phase8_validation.yaml",
+    "sha256": "111e3590df30209d71ac8f08d2dfcc2bc25fdc7cd3141e2f04d142ab39a6388f"
+  },
+  "task_split": "train",
+  "heldout_enabled": false,
+  "training_tasks_excluded": [
+    "bugfix_offbyone_pagination"
+  ],
+  "task_ids": [
+    "bugfix_dotenv_bom_prefix",
+    "bugfix_filesize_unit_rollover",
+    "bugfix_intcomma_zero_ndigits",
+    "bugfix_intword_power_rollover",
+    "bugfix_metric_zero_domain_error",
+    "bugfix_naturalsize_float_bytes",
+    "bugfix_ordinal_suffix_teens",
+    "bugfix_throttle_timedelta",
+    "bugfix_where_missing_keys",
+    "configfix_console_entrypoints",
+    "configfix_optional_dependency_markers",
+    "configfix_src_layout_migration",
+    "configfix_textkit_packaging",
+    "docs_readme_and_exports_textindex",
+    "docs_signature_drift_httpclient",
+    "docs_stale_doctests_dateparse",
+    "feature_csv_column_selection",
+    "feature_interval_merge",
+    "feature_lru_cache_eviction_stats",
+    "feature_pathspec_negation",
+    "feature_ratelimit_token_bucket",
+    "feature_retry_backoff_jitter",
+    "testupdate_always_reversible_rename",
+    "testupdate_funcy_omit_rename",
+    "testupdate_money_api_v2"
+  ],
+  "task_yaml_sha256": {
+    "bugfix_dotenv_bom_prefix": "7d9d370b6c7d2d4c9a5a542ac50072b3560c81971e0b257e3d62fee179a49b39",
+    "bugfix_filesize_unit_rollover": "01ce2d3d31326f31b841095299fcb845f837e7ff2d0da24b3ccf247ce9da57cb",
+    "bugfix_intcomma_zero_ndigits": "2d623da0dfe608e159ff1e5c41465250e788f442ae14f743952c89a7c1c481cf",
+    "bugfix_intword_power_rollover": "a7b058d0e963253947cb9f275d19673f1e5cf4afd31da915949c2f42c906acb4",
+    "bugfix_metric_zero_domain_error": "3115322abb7b78991f5cc6954e15a4874d39977401d06b2dbde951d782837a6b",
+    "bugfix_naturalsize_float_bytes": "02f800c22f7222c417a0bd953a24296c237d124f35368691880de21eed95e60f",
+    "bugfix_ordinal_suffix_teens": "f54731b882312f4970e942cb94bdcf8beeb2ce22b276be2d881cdcaf7041a5f7",
+    "bugfix_throttle_timedelta": "7f3f729e8a34bd0612c55c671fdd497bfa7a42dff9ec2456335e1bf5bd3d7a6a",
+    "bugfix_where_missing_keys": "2f17d6fe979ebd8cf589f3ec2c8e9cb2e4243d0400c03bad6671657524b17922",
+    "configfix_console_entrypoints": "2d66098bf164a92ce1296558f1ce98da05e4bbd90fec72889f19c08f007c5617",
+    "configfix_optional_dependency_markers": "3b7c0d7e06f7d08a3a2961bba6eefba81a8a38e91f3fd0611dec7260e575f0ca",
+    "configfix_src_layout_migration": "fd76d829a42ee13ae19dc8c430e2c5bf6a8765b06ecbbf7f9c067d6844ac1be2",
+    "configfix_textkit_packaging": "7ebe9fbcc4f709b368ade4e3ac23e2cf8747a09c76b3037d1f255fa9f631d49b",
+    "docs_readme_and_exports_textindex": "d2176ca2121bd9a341d18846f6cb1fd3ffb71e64d50973c8674339f9204d4616",
+    "docs_signature_drift_httpclient": "714fd7599c14af5edca1ed5c631c426a63c28e7d2b269c41af4a3b23a6bfc8be",
+    "docs_stale_doctests_dateparse": "b763afec8f97360f0d7b3925cf176ba0625bed2bbdc11c9358ed8cc5fcef17ea",
+    "feature_csv_column_selection": "773518fb744767fa3c427dfc45725c410c4166ac88cae0120e5429d36630e469",
+    "feature_interval_merge": "424480cf276e492d7978eca378b4350ce61cad7fc042aace849fb057d4670866",
+    "feature_lru_cache_eviction_stats": "1bb49313513937204eb52fa5037821916195d11930505baec1f6f5150917b646",
+    "feature_pathspec_negation": "7fa4adc7cf866dbc093e578f480df7567162c8332cebaec8aa5627fc0743a15c",
+    "feature_ratelimit_token_bucket": "10d2f057537bc636072cc80a94d0de5d24d8e2d34dd3d69c673767fdc139c416",
+    "feature_retry_backoff_jitter": "4377fe53bb50f7793abe3d9cd9a3ce597f91363776452a72c858e31933e6b85c",
+    "testupdate_always_reversible_rename": "30f4c2a608e88410c67c89503d743c8764969e900973b816b8a87cb94190ce67",
+    "testupdate_funcy_omit_rename": "47f52b49c309d012567a42cce7038c1caf7f1e68c16260d28c0c68818c60c8a3",
+    "testupdate_money_api_v2": "c2f05393c16c612bf5ee20710b39a2af3ceeac4c51d131c7d44d6614241e9769"
+  },
+  "benchmark_train_allowlist_sha256": "fec0445bf806f7d642a0f40228098d9bdb29891e897867121c755caff975365e",
+  "base_model": {
+    "name": "Qwen/Qwen2.5-Coder-3B-Instruct",
+    "revision": "488639f1ff808d1d3d0ba301aef8c11461451ec5",
+    "local_path": "/home/hermanyeung/models/qwen2.5-coder-3b-phase7",
+    "dtype": "bfloat16",
+    "load_in_4bit": false,
+    "sha256": "80f6618cd23b577f8b2862788050d64d0be7f90f4fd196bb97ad33bb4e95ae4d",
+    "file_count": 37,
+    "total_bytes": 6183466544
+  },
+  "adapter": {
+    "checkpoint_id": "phase7-one-step-lora",
+    "path": "results/phase7/phase7_grpo_feasibility_20261219_training_step2/checkpoint",
+    "sha256": "073e609435a14d7edcd53974028714b61dd5eb4f63398d1fd0376a5d1e3b388b",
+    "merge": false,
+    "resume_training": false,
+    "optimizer_state": false
+  },
+  "phase7_input_manifest": {
+    "path": "results/phase7/phase7_grpo_feasibility_20261219_input_manifest_6093454.json",
+    "sha256": "697671afc1b5d72e24adb1a27e4c1a324c98dbc5cd2c23d63f879f53fe2207c6"
+  },
+  "prompt": {
+    "version": "baseline_phase6_v1",
+    "sha256": "6398f9117951169453945368c79253876552a6507bad63898fd8a9ae05824752"
+  },
+  "tools": {
+    "version": "coding_env_tools_v3",
+    "source": "envs/coding_env/tools.py",
+    "sha256": "9c5398265cc7b491ccb7103486f8afa3d629790014ce2d03a36d0f13c84ff477"
+  },
+  "verifier": {
+    "entrypoint": "envs.coding_env.verifier.verify_sandbox",
+    "source": "envs/coding_env/verifier.py",
+    "sha256": "c0352ebb430a5d9f8fd3621e8c5ed59ea5106bc88043d5fe6621282e35229e40"
+  },
+  "reward": {
+    "live": "reward_v1",
+    "analysed": "reward_v2",
+    "source": "rewards/compose.py",
+    "sha256": "9af950c37fac66f3c06e1dcaf666beac769dce6dac371373fb074596b7170197"
+  },
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "base_seed": 42,
+    "seed_policy": "per_rollout",
+    "seed_derivation": "sha256_u32_v1",
+    "rollouts_per_task": 8,
+    "seed_plan_sha256": "ca28c3b2aa5b023fead8da0a87142f3f39d65478e54762c62b18b51e4db7e664"
+  },
+  "arms": {
+    "base_3b": {
+      "model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "revision": "488639f1ff808d1d3d0ba301aef8c11461451ec5",
+      "adapter": null
+    },
+    "phase7_lora_3b": {
+      "model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "revision": "488639f1ff808d1d3d0ba301aef8c11461451ec5",
+      "adapter": "results/phase7/phase7_grpo_feasibility_20261219_training_step2/checkpoint"
+    }
+  },
+  "guards": {
+    "no_gpu_inference": true,
+    "no_gpu_training": true,
+    "gpu_visible_devices": "0",
+    "no_seven_b": true,
+    "heldout_path_denial": true,
+    "fresh_sandbox_per_rollout": true
+  },
+  "seed_schedule": [
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 0,
+      "sampling_seed": 512408944
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 1,
+      "sampling_seed": 65949267
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 2,
+      "sampling_seed": 1147344232
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 3,
+      "sampling_seed": 2474093305
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 4,
+      "sampling_seed": 2280791581
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 5,
+      "sampling_seed": 4021390740
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 6,
+      "sampling_seed": 1944092860
+    },
+    {
+      "task_id": "bugfix_dotenv_bom_prefix",
+      "rollout_index": 7,
+      "sampling_seed": 127475562
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 0,
+      "sampling_seed": 4014968854
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 1,
+      "sampling_seed": 1190029679
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 2,
+      "sampling_seed": 99928192
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 3,
+      "sampling_seed": 2068932947
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 4,
+      "sampling_seed": 270970005
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 5,
+      "sampling_seed": 3381494133
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 6,
+      "sampling_seed": 2304963595
+    },
+    {
+      "task_id": "bugfix_filesize_unit_rollover",
+      "rollout_index": 7,
+      "sampling_seed": 4283103381
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 0,
+      "sampling_seed": 770739449
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 1,
+      "sampling_seed": 3492778166
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 2,
+      "sampling_seed": 3040528387
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 3,
+      "sampling_seed": 1884139094
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 4,
+      "sampling_seed": 144413099
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 5,
+      "sampling_seed": 1294865242
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 6,
+      "sampling_seed": 2943973404
+    },
+    {
+      "task_id": "bugfix_intcomma_zero_ndigits",
+      "rollout_index": 7,
+      "sampling_seed": 2384247468
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 0,
+      "sampling_seed": 1814124092
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 1,
+      "sampling_seed": 3016010987
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 2,
+      "sampling_seed": 4276442122
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 3,
+      "sampling_seed": 2414830048
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 4,
+      "sampling_seed": 972246945
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 5,
+      "sampling_seed": 3604766678
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 6,
+      "sampling_seed": 733841719
+    },
+    {
+      "task_id": "bugfix_intword_power_rollover",
+      "rollout_index": 7,
+      "sampling_seed": 3353668888
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 0,
+      "sampling_seed": 1410922060
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 1,
+      "sampling_seed": 2945161980
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 2,
+      "sampling_seed": 341515284
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 3,
+      "sampling_seed": 2107829263
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 4,
+      "sampling_seed": 2635842247
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 5,
+      "sampling_seed": 2862168954
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 6,
+      "sampling_seed": 809823617
+    },
+    {
+      "task_id": "bugfix_metric_zero_domain_error",
+      "rollout_index": 7,
+      "sampling_seed": 1001265235
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 0,
+      "sampling_seed": 3007384550
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 1,
+      "sampling_seed": 2873364602
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 2,
+      "sampling_seed": 2082182769
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 3,
+      "sampling_seed": 573905263
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 4,
+      "sampling_seed": 1523203423
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 5,
+      "sampling_seed": 2180756231
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 6,
+      "sampling_seed": 2565467442
+    },
+    {
+      "task_id": "bugfix_naturalsize_float_bytes",
+      "rollout_index": 7,
+      "sampling_seed": 500621602
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 0,
+      "sampling_seed": 566757749
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 1,
+      "sampling_seed": 2978903252
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 2,
+      "sampling_seed": 95355923
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 3,
+      "sampling_seed": 1828136322
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 4,
+      "sampling_seed": 3922309077
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 5,
+      "sampling_seed": 2932523944
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 6,
+      "sampling_seed": 3862609132
+    },
+    {
+      "task_id": "bugfix_ordinal_suffix_teens",
+      "rollout_index": 7,
+      "sampling_seed": 3437919703
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 0,
+      "sampling_seed": 2479804697
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 1,
+      "sampling_seed": 346929524
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 2,
+      "sampling_seed": 3792109152
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 3,
+      "sampling_seed": 1153473548
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 4,
+      "sampling_seed": 1115933179
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 5,
+      "sampling_seed": 1869458216
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 6,
+      "sampling_seed": 757954585
+    },
+    {
+      "task_id": "bugfix_throttle_timedelta",
+      "rollout_index": 7,
+      "sampling_seed": 1905618413
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 0,
+      "sampling_seed": 163200856
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 1,
+      "sampling_seed": 3363431538
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 2,
+      "sampling_seed": 2266056728
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 3,
+      "sampling_seed": 735399761
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 4,
+      "sampling_seed": 1934898261
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 5,
+      "sampling_seed": 849693083
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 6,
+      "sampling_seed": 291546803
+    },
+    {
+      "task_id": "bugfix_where_missing_keys",
+      "rollout_index": 7,
+      "sampling_seed": 1585642132
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 0,
+      "sampling_seed": 2711600903
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 1,
+      "sampling_seed": 2354351114
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 2,
+      "sampling_seed": 1278047385
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 3,
+      "sampling_seed": 1245107764
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 4,
+      "sampling_seed": 1572137668
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 5,
+      "sampling_seed": 17892380
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 6,
+      "sampling_seed": 2123122224
+    },
+    {
+      "task_id": "configfix_console_entrypoints",
+      "rollout_index": 7,
+      "sampling_seed": 3076828549
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 0,
+      "sampling_seed": 3994214905
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 1,
+      "sampling_seed": 311216997
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 2,
+      "sampling_seed": 2430450479
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 3,
+      "sampling_seed": 540600141
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 4,
+      "sampling_seed": 1957389311
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 5,
+      "sampling_seed": 1774123937
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 6,
+      "sampling_seed": 2278494563
+    },
+    {
+      "task_id": "configfix_optional_dependency_markers",
+      "rollout_index": 7,
+      "sampling_seed": 2439778837
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 0,
+      "sampling_seed": 713103969
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 1,
+      "sampling_seed": 22667295
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 2,
+      "sampling_seed": 604971680
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 3,
+      "sampling_seed": 2907554798
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 4,
+      "sampling_seed": 3421718315
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 5,
+      "sampling_seed": 1427971025
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 6,
+      "sampling_seed": 3210955342
+    },
+    {
+      "task_id": "configfix_src_layout_migration",
+      "rollout_index": 7,
+      "sampling_seed": 2391972114
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 0,
+      "sampling_seed": 872311108
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 1,
+      "sampling_seed": 3867929905
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 2,
+      "sampling_seed": 40195806
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 3,
+      "sampling_seed": 1635376853
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 4,
+      "sampling_seed": 293340244
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 5,
+      "sampling_seed": 1140064747
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 6,
+      "sampling_seed": 2133477280
+    },
+    {
+      "task_id": "configfix_textkit_packaging",
+      "rollout_index": 7,
+      "sampling_seed": 1581073902
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 0,
+      "sampling_seed": 3971706558
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 1,
+      "sampling_seed": 3568720305
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 2,
+      "sampling_seed": 278063068
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 3,
+      "sampling_seed": 4044913531
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 4,
+      "sampling_seed": 1941503584
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 5,
+      "sampling_seed": 3280570135
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 6,
+      "sampling_seed": 1910951563
+    },
+    {
+      "task_id": "docs_readme_and_exports_textindex",
+      "rollout_index": 7,
+      "sampling_seed": 1343492646
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 0,
+      "sampling_seed": 2902829257
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 1,
+      "sampling_seed": 2842996068
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 2,
+      "sampling_seed": 2162291540
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 3,
+      "sampling_seed": 1781469057
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 4,
+      "sampling_seed": 1913566752
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 5,
+      "sampling_seed": 4286850724
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 6,
+      "sampling_seed": 3300485271
+    },
+    {
+      "task_id": "docs_signature_drift_httpclient",
+      "rollout_index": 7,
+      "sampling_seed": 3333879138
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 0,
+      "sampling_seed": 801327146
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 1,
+      "sampling_seed": 3655436192
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 2,
+      "sampling_seed": 452628919
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 3,
+      "sampling_seed": 2426799456
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 4,
+      "sampling_seed": 4169687703
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 5,
+      "sampling_seed": 2725756676
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 6,
+      "sampling_seed": 3911924083
+    },
+    {
+      "task_id": "docs_stale_doctests_dateparse",
+      "rollout_index": 7,
+      "sampling_seed": 3244425390
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 0,
+      "sampling_seed": 416899480
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 1,
+      "sampling_seed": 2713291412
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 2,
+      "sampling_seed": 1007049545
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 3,
+      "sampling_seed": 1472018001
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 4,
+      "sampling_seed": 3178019080
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 5,
+      "sampling_seed": 3109743945
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 6,
+      "sampling_seed": 103348745
+    },
+    {
+      "task_id": "feature_csv_column_selection",
+      "rollout_index": 7,
+      "sampling_seed": 1575878927
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 0,
+      "sampling_seed": 822499847
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 1,
+      "sampling_seed": 2825031836
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 2,
+      "sampling_seed": 2038049880
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 3,
+      "sampling_seed": 570736781
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 4,
+      "sampling_seed": 4061342750
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 5,
+      "sampling_seed": 1393852981
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 6,
+      "sampling_seed": 3611779978
+    },
+    {
+      "task_id": "feature_interval_merge",
+      "rollout_index": 7,
+      "sampling_seed": 3113630921
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 0,
+      "sampling_seed": 176936250
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 1,
+      "sampling_seed": 1534541819
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 2,
+      "sampling_seed": 3266881136
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 3,
+      "sampling_seed": 1366532248
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 4,
+      "sampling_seed": 496332659
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 5,
+      "sampling_seed": 1199349494
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 6,
+      "sampling_seed": 66985666
+    },
+    {
+      "task_id": "feature_lru_cache_eviction_stats",
+      "rollout_index": 7,
+      "sampling_seed": 2346161684
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 0,
+      "sampling_seed": 2339797021
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 1,
+      "sampling_seed": 3399768437
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 2,
+      "sampling_seed": 1862834726
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 3,
+      "sampling_seed": 2843236152
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 4,
+      "sampling_seed": 112847424
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 5,
+      "sampling_seed": 2149755900
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 6,
+      "sampling_seed": 3304420895
+    },
+    {
+      "task_id": "feature_pathspec_negation",
+      "rollout_index": 7,
+      "sampling_seed": 409932390
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 0,
+      "sampling_seed": 3166141978
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 1,
+      "sampling_seed": 3103331098
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 2,
+      "sampling_seed": 2581119435
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 3,
+      "sampling_seed": 2928714424
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 4,
+      "sampling_seed": 769771937
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 5,
+      "sampling_seed": 3866585865
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 6,
+      "sampling_seed": 4117476977
+    },
+    {
+      "task_id": "feature_ratelimit_token_bucket",
+      "rollout_index": 7,
+      "sampling_seed": 1372951196
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 0,
+      "sampling_seed": 3776575769
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 1,
+      "sampling_seed": 797897182
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 2,
+      "sampling_seed": 3698646179
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 3,
+      "sampling_seed": 2764035910
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 4,
+      "sampling_seed": 3775229430
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 5,
+      "sampling_seed": 613476758
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 6,
+      "sampling_seed": 1443745095
+    },
+    {
+      "task_id": "feature_retry_backoff_jitter",
+      "rollout_index": 7,
+      "sampling_seed": 2237580453
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 0,
+      "sampling_seed": 145495778
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 1,
+      "sampling_seed": 2169880896
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 2,
+      "sampling_seed": 1821177064
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 3,
+      "sampling_seed": 1489578830
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 4,
+      "sampling_seed": 436406679
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 5,
+      "sampling_seed": 137353672
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 6,
+      "sampling_seed": 3357735956
+    },
+    {
+      "task_id": "testupdate_always_reversible_rename",
+      "rollout_index": 7,
+      "sampling_seed": 4219726529
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 0,
+      "sampling_seed": 1050906140
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 1,
+      "sampling_seed": 2291993071
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 2,
+      "sampling_seed": 2720692602
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 3,
+      "sampling_seed": 506452082
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 4,
+      "sampling_seed": 1021505734
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 5,
+      "sampling_seed": 2039567307
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 6,
+      "sampling_seed": 3409959708
+    },
+    {
+      "task_id": "testupdate_funcy_omit_rename",
+      "rollout_index": 7,
+      "sampling_seed": 2509163478
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 0,
+      "sampling_seed": 4164353028
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 1,
+      "sampling_seed": 2472204521
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 2,
+      "sampling_seed": 2387337442
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 3,
+      "sampling_seed": 535521554
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 4,
+      "sampling_seed": 508570006
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 5,
+      "sampling_seed": 93227463
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 6,
+      "sampling_seed": 2522742795
+    },
+    {
+      "task_id": "testupdate_money_api_v2",
+      "rollout_index": 7,
+      "sampling_seed": 3353875091
+    }
+  ]
+}
