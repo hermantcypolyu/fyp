@@ -23,11 +23,13 @@ import json
 import stat
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 
+import scripts.collect_baseline_rollouts as collector_module
 from analysis.trace import PRIVATE_MODE, TraceError, secure_write_private_log
 from scripts.collect_baseline_rollouts import (
     BaselineConfig,
@@ -38,7 +40,9 @@ from scripts.collect_baseline_rollouts import (
     _persist_evidence,
     _public_context_telemetry,
     _with_overrides,
+    run_one_rollout,
 )
+from training.vllm_adapter import VLLMAdapterError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -487,6 +491,74 @@ def test_nested_overlay_keys_land_inside_their_own_section() -> None:
     assert merged["hardware"]["concurrency"] == pilot["hardware"]["concurrency"]
     assert merged["hardware"]["shutdown_required"] is True
     assert provenance["hardware.concurrency"] == "overlay"
+
+
+@pytest.mark.parametrize(
+    ("failure_kind", "expected_error_type", "model_executed"),
+    [
+        ("native_vllm", "native_vllm_error", True),
+        ("private_trace", "training_trace_unavailable", True),
+    ],
+)
+def test_native_infrastructure_failure_is_validated_after_classification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_kind: str,
+    expected_error_type: str,
+    model_executed: bool,
+) -> None:
+    """Native serving failures must reach the infrastructure row, not fail as error/null."""
+    from benchmark.tools.task_loader import load_task
+
+    raw = json.loads(json.dumps(BaselineConfig.load().raw, default=str))
+    raw.setdefault("training", {})["capture_token_level"] = True
+    raw.setdefault("output", {})["training_traces"] = str(tmp_path / "training_traces.jsonl")
+    raw.setdefault("server", {})["backend"] = "native_vllm"
+    cfg = BaselineConfig(raw)
+    task = load_task(REPO_ROOT / "benchmark" / "tasks" / "train" / "bugfix_dotenv_bom_prefix")
+    toolbox = SimpleNamespace(log=[], submitted=False, n_calls=0, max_tool_calls=4)
+    session = SimpleNamespace(
+        max_turns=4,
+        done=False,
+        sandbox=SimpleNamespace(toolbox=toolbox, repo_dir=tmp_path),
+        close=lambda: None,
+        grade=lambda: pytest.fail("infrastructure failures must not be graded"),
+    )
+    probe = Probe(prompt_tokens=10, budget=cfg.context_budget(), status="ok")
+    monkeypatch.setattr(collector_module.EpisodeSession, "open", lambda _task: session)
+    monkeypatch.setattr(collector_module, "preflight", lambda *_args, **_kwargs: probe)
+    monkeypatch.setattr(collector_module, "_system_prompt", lambda _cfg: "system")
+    monkeypatch.setattr(collector_module, "_task_instruction", lambda _task: "instruction")
+
+    class FakeClient:
+        def create_chat_completion(self, **_kwargs):
+            if failure_kind == "native_vllm":
+                raise VLLMAdapterError("native engine unavailable", model_executed=True)
+            return SimpleNamespace(
+                text="answer",
+                request_output=SimpleNamespace(
+                    prompt_token_ids=[1],
+                    outputs=[SimpleNamespace(token_ids=[2], logprobs=None)],
+                    finished=True,
+                ),
+                usage=None,
+            )
+
+    outcome = run_one_rollout(
+        cfg=cfg,
+        client=FakeClient(),
+        task=task,
+        rollout_id="native-infra-r00",
+        rollout_index=0,
+        deadline=collector_module.time.monotonic() + 60,
+        tokenizer=object(),
+    )
+
+    assert outcome.row["termination_reason"] == "infrastructure_error"
+    assert outcome.row["error"] is None
+    assert outcome.row["infrastructure_failure"]["error_type"] == expected_error_type
+    assert outcome.row["infrastructure_failure"]["model_executed"] is model_executed
+    assert outcome.row["infrastructure_failure"]["reward_eligible"] is False
 
 
 def test_effective_block_reports_concurrency_from_the_hardware_section() -> None:

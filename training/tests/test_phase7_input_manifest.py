@@ -15,11 +15,7 @@ import json
 
 import pytest
 
-from scripts.build_phase7_input_manifest import (
-    ABSENT_ANALYSIS_PATH,
-    build_manifest,
-    canonical_row_sha256,
-)
+from scripts.build_phase7_input_manifest import build_manifest, canonical_row_sha256
 from training.phase7_guards import (
     normalise_for_guard,
     reward_of,
@@ -27,6 +23,7 @@ from training.phase7_guards import (
     seed_of,
     task_id_of,
 )
+from training.private_trace import write_private_training_jsonl
 
 TASK_ID = "bugfix_offbyone_pagination"
 REWARDS = (0.0, -1.0, -1.0, -1.0)
@@ -39,16 +36,53 @@ def make_trace_row(index: int, reward: float) -> dict:
         "run_id": "phase6m_test",
         "schema_version": 3,
         "task": {"id": TASK_ID, "split": "train"},
-        "agent": {"rollout_index": index, "sampling_seed": 1000 + index},
+        "agent": {
+            "rollout_index": index,
+            "sampling_seed": 1000 + index,
+            "model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+            "prompt_config_version": "baseline_phase6_v1",
+        },
         "result": {"reward": reward, "submitted": reward == 0.0},
         "termination_reason": "submitted" if reward == 0.0 else "max_turns",
         "error": None,
+        "versions": {"repo_commit": "14eaf8f4420d0818f3eded599cc909710c9beb92"},
     }
 
 
 def write_trace(tmp_path, rows: list[dict]):
     path = tmp_path / "rollouts.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    return path
+
+
+def write_private_trace(tmp_path, rows: list[dict]):
+    path = tmp_path / "training_traces.jsonl"
+    records = []
+    for row in rows:
+        records.append(
+            {
+                "training_trace_version": 1,
+                "run_id": row["run_id"],
+                "rollout_id": row["rollout_id"],
+                "task_id": row["task"]["id"],
+                "model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+                "model_revision": "488639f1ff808d1d3d0ba301aef8c11461451ec5",
+                "prompt_config_version": "baseline_phase6_v1",
+                "tools_version": "coding_env_tools_v3",
+                "sampling": {"temperature": 1.0, "top_p": 1.0, "seed": row["agent"]["sampling_seed"]},
+                "turns": [
+                    {
+                        "turn_index": 0,
+                        "action_type": "tool_call",
+                        "action_name": "read_file",
+                        "prompt_token_ids": [1, 2],
+                        "generation_token_ids": [3, 4],
+                        "generation_log_probs": [-0.1, -0.2],
+                    }
+                ],
+            }
+        )
+    write_private_training_jsonl(records, path)
     return path
 
 
@@ -98,12 +132,14 @@ def test_row_digest_changes_when_a_reward_changes():
 
 
 def test_manifest_records_the_canonical_group(tmp_path):
-    manifest = build_manifest(write_trace(tmp_path, make_rows()))
+    manifest = build_manifest(
+        write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
+    )
 
     group = manifest["group"]
 
     assert group["rewards"] == [0.0, -1.0, -1.0, -1.0]
-    assert group["rewards_match_canonical_sequence"] is True
+    assert group["rewards_match_source_sequence"] is True
     assert group["rollout_count"] == 4
     assert group["distinct_reward_values"] == 2
     assert group["reward_mean"] == -0.75
@@ -113,7 +149,9 @@ def test_manifest_records_the_canonical_group(tmp_path):
 
 
 def test_manifest_records_advantages_consistent_with_repository_math(tmp_path):
-    manifest = build_manifest(write_trace(tmp_path, make_rows()))
+    manifest = build_manifest(
+        write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
+    )
     advantages = manifest["group"]["advantages"]
 
     assert advantages[0] == pytest.approx(1.732046807578115, abs=1e-12)
@@ -122,7 +160,9 @@ def test_manifest_records_advantages_consistent_with_repository_math(tmp_path):
 
 
 def test_manifest_pins_model_and_execution_constraints(tmp_path):
-    manifest = build_manifest(write_trace(tmp_path, make_rows()))
+    manifest = build_manifest(
+        write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
+    )
 
     assert manifest["model"]["name"] == "Qwen/Qwen2.5-Coder-3B-Instruct"
     assert manifest["model"]["revision"] == "488639f1ff808d1d3d0ba301aef8c11461451ec5"
@@ -140,18 +180,22 @@ def test_manifest_pins_model_and_execution_constraints(tmp_path):
 
 
 def test_manifest_is_labelled_newly_generated(tmp_path):
-    manifest = build_manifest(write_trace(tmp_path, make_rows()))
+    manifest = build_manifest(
+        write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
+    )
 
     assert manifest["newly_generated"] is True
     assert manifest["generated_utc"]
 
 
 def test_manifest_records_the_absent_analysis_json_as_absent(tmp_path):
-    manifest = build_manifest(write_trace(tmp_path, make_rows()))
+    manifest = build_manifest(
+        write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
+    )
 
     (record,) = manifest["absent_source_artifacts"]
 
-    assert record["path"] == ABSENT_ANALYSIS_PATH
+    assert record["path"] == "results/analysis/phase6m_test.json"
     # Not reconstructed, and not claimed to exist.
     assert record["present"] is False
     assert "NOT reconstructed" in record["note"]
@@ -159,7 +203,7 @@ def test_manifest_records_the_absent_analysis_json_as_absent(tmp_path):
 
 def test_manifest_records_rollouts_file_digest_and_line_count(tmp_path):
     path = write_trace(tmp_path, make_rows())
-    manifest = build_manifest(path)
+    manifest = build_manifest(path, training_traces_path=write_private_trace(tmp_path, make_rows()))
 
     assert manifest["source_run"]["rollouts_line_count"] == 4
     assert len(manifest["source_run"]["rollouts_sha256"]) == 64

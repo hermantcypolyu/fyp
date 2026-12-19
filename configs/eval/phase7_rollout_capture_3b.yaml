@@ -1,0 +1,48 @@
+# Phase 7 input collection overlay.  This file is not a training command.
+# Materialise it against baseline_phase6.yaml, bind a fresh run identity, and
+# review the resulting manifest before any A6000 collection.
+extends: configs/eval/baseline_phase6.yaml
+
+meta:
+  name: phase7_rollout_capture_3b
+  phase: "7-input-capture"
+  status: NOT_EXECUTED
+  model_tier: 3B
+
+model:
+  name: Qwen/Qwen2.5-Coder-3B-Instruct
+  revision: 488639f1ff808d1d3d0ba301aef8c11461451ec5
+  local_path: /home/hermanyeung/models/qwen2.5-coder-3b-phase7
+  adapter: null
+  load_in_4bit: false
+  dtype: bfloat16
+  max_seq_length: 8192
+
+context:
+  tokenizer_path: /home/hermanyeung/models/qwen2.5-coder-3b-phase7
+
+sampling:
+  temperature: 1.0
+  top_p: 1.0
+  seed: 42
+  seed_policy: per_rollout
+  seed_derivation: sha256_u32_v1
+
+run:
+  task_subset:
+    - bugfix_offbyone_pagination
+  rollouts_per_task: 4
+  min_valid_rollouts: 4
+  diagnostic_only: true
+
+training:
+  capture_token_level: true
+
+server:
+  backend: native_vllm
+  vllm_version: 0.6.1.post2
+  served_model_name: Qwen/Qwen2.5-Coder-3B-Instruct
+  cuda_visible_devices: "0"
+
+output:
+  training_traces: results/raw/phase7_rollout_capture_3b/training_traces.jsonl

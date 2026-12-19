@@ -314,7 +314,15 @@ output:
   rollouts: results/raw/phase6_baseline_1p5b/rollouts.jsonl        # analysis/trace_schema.json v3
   failures: results/raw/phase6_baseline_1p5b/rollouts_failures.jsonl
   private: results/raw/phase6_baseline_1p5b/rollouts_private.jsonl
+  training_traces: results/raw/phase6_baseline_1p5b/training_traces.jsonl
   analysis: results/analysis/phase6_baseline_1p5b.json
+
+training:
+  # Disabled for the ordinary public baseline. Phase 7 collection must enable
+  # this explicitly in a materialised 3B config. When enabled, the collector
+  # requests and stores authentic token IDs and behaviour-policy logprobs in
+  # output.training_traces, with owner-only permissions.
+  capture_token_level: false
 
 # -------------------------------------------------------------------- model server
 # The endpoint the collector talks to. Served by vLLM from a separate environment

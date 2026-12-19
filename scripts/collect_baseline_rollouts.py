@@ -60,7 +60,9 @@ import stat
 import sys
 import time
 from dataclasses import dataclass, field, replace
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import yaml
@@ -103,6 +105,13 @@ from analysis.trace import (  # noqa: E402
 )
 from envs.coding_env.session import EpisodeSession, find_task  # noqa: E402
 from envs.coding_env.tools import TOOL_DEFINITIONS  # noqa: E402
+from training.private_trace import (  # noqa: E402
+    PrivateTraceError,
+    make_rollout_record,
+    make_turn_record,
+    write_private_training_jsonl,
+)
+from training.vllm_adapter import NativeVLLMAdapter, VLLMAdapterError, verify_local_model_revision  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "baseline_phase6.yaml"
 
@@ -189,6 +198,23 @@ class BaselineConfig:
     def model_revision(self) -> str:
         return self._get("model.revision")
 
+    @property
+    def native_vllm(self) -> bool:
+        backend = self.raw.get("server", {}).get("backend", "openai_api")
+        if backend not in {"openai_api", "native_vllm"}:
+            raise CollectorError(f"server.backend is {backend!r}; expected 'openai_api' or 'native_vllm'")
+        if self.capture_training_trace and backend != "native_vllm":
+            raise CollectorError("token-level training capture requires server.backend: native_vllm")
+        return backend == "native_vllm"
+
+    @property
+    def model_path(self) -> Path:
+        return Path(str(self._get("model.local_path"))).expanduser()
+
+    @property
+    def model_dtype(self) -> str:
+        return str(self._get("model.dtype"))
+
     # server
     @property
     def base_url(self) -> str:
@@ -205,6 +231,20 @@ class BaselineConfig:
     # output
     def output_path(self, key: str) -> Path:
         return REPO_ROOT / str(self._get(f"output.{key}"))
+
+    @property
+    def training_trace_path(self) -> Path:
+        return self.output_path("training_traces")
+
+    @property
+    def capture_training_trace(self) -> bool:
+        """Whether this collection is explicitly authorised to persist token evidence."""
+        value = self.raw.get("training", {}).get("capture_token_level", False)
+        if not isinstance(value, bool):
+            raise CollectorError("training.capture_token_level must be a boolean")
+        if value and "training_traces" not in self.raw.get("output", {}):
+            raise CollectorError("training.capture_token_level requires output.training_traces")
+        return value
 
     @property
     def adapter(self) -> str | None:
@@ -437,6 +477,49 @@ def check_server(cfg: BaselineConfig) -> str:
     return cfg.served_model_name
 
 
+def _native_vllm_client(cfg: BaselineConfig) -> NativeVLLMAdapter:
+    if cfg.raw.get("server", {}).get("cuda_visible_devices") != "0":
+        raise CollectorError("native vLLM capture requires server.cuda_visible_devices: '0'")
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
+        raise CollectorError("native vLLM capture requires CUDA_VISIBLE_DEVICES=0; refusing to use another device")
+    model_path = cfg.model_path
+    if not model_path.is_dir():
+        raise CollectorError(f"pinned local model path does not exist: {model_path}")
+    try:
+        verify_local_model_revision(model_path, cfg.model_revision)
+    except VLLMAdapterError as exc:
+        raise CollectorError(f"local model does not match the pinned revision: {exc}") from exc
+    try:
+        from vllm import LLM, SamplingParams
+    except ImportError as exc:  # pragma: no cover - depends on the serving environment
+        raise CollectorError(f"native vLLM capture requires vLLM in the active environment: {exc}") from exc
+    try:
+        installed_version = version("vllm")
+    except PackageNotFoundError as exc:
+        raise CollectorError("native vLLM capture requires an installed vLLM distribution") from exc
+    expected_version = str(cfg._get("server.vllm_version"))
+    if installed_version != expected_version:
+        raise CollectorError(f"native vLLM capture requires vLLM {expected_version}, found {installed_version}")
+
+    try:
+        engine = LLM(
+            model=str(model_path),
+            tokenizer=str(cfg.tokenizer_path),
+            revision=cfg.model_revision,
+            tokenizer_revision=cfg.model_revision,
+            dtype=cfg.model_dtype,
+            max_model_len=cfg.max_model_len,
+            gpu_memory_utilization=float(cfg._get("server.gpu_memory_utilization")),
+            tensor_parallel_size=1,
+        )
+    except Exception as exc:
+        raise CollectorError(
+            f"could not initialize the pinned native vLLM engine at {model_path} "
+            f"for revision {cfg.model_revision}: {exc}"
+        ) from exc
+    return NativeVLLMAdapter(engine, SamplingParams, model_name=cfg.served_model_name)
+
+
 # --------------------------------------------------------------------- tool calling
 #
 # vLLM 0.6.1 is started without `--enable-auto-tool-choice`, so the model emits tool calls
@@ -557,6 +640,28 @@ def _call_from_payload(payload: Any) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
+def _assistant_tool_call_message(
+    calls: list[tuple[str, dict[str, Any]]],
+    *,
+    turn_index: int,
+) -> tuple[dict[str, Any], list[str]]:
+    """Build OpenAI-compatible history using JSON-string tool arguments."""
+    emitted = [f"call_{turn_index}_{i}" for i in range(len(calls))]
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": emitted[i],
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
+            for i, (name, args) in enumerate(calls)
+        ],
+    }
+    return message, emitted
+
+
 # ------------------------------------------------------------------- one rollout
 
 
@@ -602,6 +707,7 @@ class RolloutOutcome:
     #: sidecar, so the two files describe one measurement rather than two.
     context_budget: dict[str, Any] | None = None
     compaction_events: int = 0
+    training_turns: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def reward_eligible(self) -> bool:
@@ -949,6 +1055,8 @@ def run_one_rollout(
     error: BaseException | None = None
     result = None
     private_tool_log: list[dict[str, Any]] = []
+    private_training_turns: list[dict[str, Any]] = []
+    capture_training_trace = cfg.capture_training_trace
     compaction_events = 0
     compaction_attempts = 0
     first_probe: Probe | None = None
@@ -1038,24 +1146,44 @@ def run_one_rollout(
 
             turns_used += 1
             try:
-                response = client.chat.completions.create(
-                    model=cfg.served_model_name,
-                    messages=messages,
-                    temperature=cfg.temperature,
-                    top_p=cfg.top_p,
-                    max_tokens=cfg.max_tokens_per_turn,
-                    seed=(
+                request_kwargs = {
+                    "model": cfg.served_model_name,
+                    "messages": messages,
+                    "temperature": cfg.temperature,
+                    "top_p": cfg.top_p,
+                    "max_tokens": cfg.max_tokens_per_turn,
+                    "seed": (
                         sampling_seed
                         if cfg.seed_policy == "per_rollout"
                         else _request_seed(cfg, task_id=task.id, rollout_index=rollout_index, turn_index=turns_used)
                     ),
-                    timeout=max(30.0, deadline - time.monotonic()),
+                    "timeout": max(30.0, deadline - time.monotonic()),
+                }
+                # Token-level evidence is opt-in and requests sampled-token
+                # logprobs from native vLLM without changing sampling parameters.
+                if capture_training_trace:
+                    request_kwargs["logprobs"] = True
+                if cfg.native_vllm:
+                    response = client.create_chat_completion(**request_kwargs)
+                else:
+                    response = client.chat.completions.create(**request_kwargs)
+            except VLLMAdapterError as e:
+                error = None
+                infra = infrastructure_failure(
+                    error_type="native_vllm_error",
+                    stage="generation",
+                    message=str(e),
+                    probe=first_probe,
+                    model_executed=e.model_executed,
                 )
+                stopped_on = "infrastructure_error"
+                break
             except Exception as e:  # the server is a dependency; its failure is recorded
                 error = e
                 # A context-length 400 that slipped past preflight is still an
                 # infrastructure fault, not a model failure: the model never ran.
                 if _is_context_length_error(e):
+                    error = None
                     infra = infrastructure_failure(
                         error_type="context_budget_exceeded",
                         stage="server",
@@ -1074,8 +1202,33 @@ def run_one_rollout(
                 tokens["total"] = tokens["prompt"] + tokens["completion"]
             step_token_counts.append(int(getattr(usage, "completion_tokens", 0) or 0) if usage is not None else None)
 
-            message = response.choices[0].message
+            message = SimpleNamespace(content=response.text) if cfg.native_vllm else response.choices[0].message
             calls = parse_tool_calls(message)
+
+            if capture_training_trace:
+                try:
+                    private_training_turns.append(
+                        make_turn_record(
+                            response.request_output if cfg.native_vllm else response,
+                            turn_index=turns_used - 1,
+                            action_type="tool_call" if calls else "no_tool",
+                            action_name=calls[0][0] if calls else None,
+                        )
+                    )
+                except PrivateTraceError as exc:
+                    # A count-only response cannot be converted later. Stop this
+                    # episode before dispatching a tool and persist it as an
+                    # infrastructure-invalid attempt.
+                    error = None
+                    infra = infrastructure_failure(
+                        error_type="training_trace_unavailable",
+                        stage="generation_response",
+                        message=str(exc),
+                        probe=first_probe,
+                        model_executed=True,
+                    )
+                    stopped_on = "infrastructure_error"
+                    break
 
             if not calls:
                 # A turn with no tool call: keep the text in the transcript so the row is
@@ -1085,21 +1238,12 @@ def run_one_rollout(
 
             # One id per emitted call, and the tool result below must reuse that same id
             # one-for-one. Duplicate or missing ids are a 400 from the server.
-            emitted = [f"call_{turns_used}_{i}" for i in range(len(calls))]
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": getattr(message, "content", None),
-                    "tool_calls": [
-                        {
-                            "id": emitted[i],
-                            "type": "function",
-                            "function": {"name": name, "arguments": json.dumps(args)},
-                        }
-                        for i, (name, args) in enumerate(calls)
-                    ],
-                }
+            assistant_tool_message, emitted = _assistant_tool_call_message(
+                calls,
+                turn_index=turns_used,
             )
+            assistant_tool_message["content"] = getattr(message, "content", None)
+            messages.append(assistant_tool_message)
 
             for i, (name, args) in enumerate(calls):
                 observed = session.tool(name, args)
@@ -1119,18 +1263,25 @@ def run_one_rollout(
             if stopped_on in {"submitted", "max_tool_calls"}:
                 break
 
-        result = session.grade()
-        # The verifier is the authority on how the episode ended; the loop only knows the
-        # order the stopping conditions fired.
-        if error is None:
-            stopped_on = (
-                "submitted"
-                if result.submitted
-                else "max_tool_calls"
-                if session.sandbox.toolbox.n_calls >= session.sandbox.toolbox.max_tool_calls
-                else stopped_on
-            )
-        patch = collect_patch(task, session.sandbox.repo_dir)
+        if infra is None:
+            result = session.grade()
+            # The verifier is the authority on how the episode ended; the loop only knows the
+            # order the stopping conditions fired.
+            if error is None:
+                stopped_on = (
+                    "submitted"
+                    if result.submitted
+                    else "max_tool_calls"
+                    if session.sandbox.toolbox.n_calls >= session.sandbox.toolbox.max_tool_calls
+                    else stopped_on
+                )
+            patch = collect_patch(task, session.sandbox.repo_dir)
+        else:
+            # A response without authentic token metadata is an infrastructure
+            # failure.  Do not grade the workspace or turn this attempt into a
+            # reward-bearing public row.
+            result = None
+            patch = ""
     except Exception as e:  # noqa: BLE001 - a crashed rollout must still produce a row
         error = e
         result = None
@@ -1166,40 +1317,21 @@ def run_one_rollout(
         token_usage=tokens if tokens["total"] else None,
         step_token_counts=step_token_counts or None,
         turns_used=turns_used,
-        error=error,
+        error=error if infra is None else None,
+        infrastructure_failure=infra,
     )
 
-    if error is not None:
-        row["termination_reason"] = "error"
-    elif infra is not None:
-        # An infrastructure-invalid attempt is not a scored episode. The verifier is never
-        # consulted, so no reward is invented.
-        #
-        # The numeric fields keep `build_row`'s zero placeholders rather than being nulled.
-        # Nulling them reads better in isolation, but `analysis/trace_schema.json` declares
-        # `result` as a required object whose six fields are typed (integers, plus
-        # `submitted` as boolean) and admits no null, so a nulled block made EVERY
-        # infrastructure-failure row fail validation at `_persist_evidence` - discarding
-        # the whole batch after the rollouts had already run. This is the same latent
-        # defect class as the nested `context_budget` above: the path is only reached when
-        # a rollout fails infrastructure-wise, which a clean run never does.
-        #
-        # Nothing downstream can mistake these zeros for a measurement, because the row
-        # says what it is twice over: `reward_eligible: false` inside the
-        # `infrastructure_failure` record, and `termination_reason: infrastructure_error`.
-        # `reward_eligible_rows` / `is_infrastructure_failure` filter on exactly those, so
-        # the zeros never enter a reward statistic or a GRPO group.
-        row["termination_reason"] = "infrastructure_error"
-        row["error"] = {
-            "type": str(infra["error_type"]),
-            "message": str(infra["message"]),
+    if (
+        infra is None
+        and error is None
+        and row["termination_reason"] != stopped_on
+        and stopped_on
+        in {
+            "timeout",
+            "max_turns",
+            "max_tool_calls",
         }
-        row["infrastructure_failure"] = infra
-    elif row["termination_reason"] != stopped_on and stopped_on in {
-        "timeout",
-        "max_turns",
-        "max_tool_calls",
-    }:
+    ):
         # `build_row` infers termination from the grade, which cannot see a wall-clock
         # timeout or a turn cap. The loop can, so the loop wins for those two.
         row["termination_reason"] = stopped_on
@@ -1230,6 +1362,7 @@ def run_one_rollout(
         # the schema accepts, and the private sidecar must stay joinable to the public row.
         context_budget=row["context_budget"],
         compaction_events=compaction_events,
+        training_turns=private_training_turns,
     )
 
 
@@ -1311,12 +1444,19 @@ def collect(
     if persisted:
         log.info("resuming: %d rollout(s) already persisted", len(persisted))
 
-    served = check_server(cfg)
-    log.info("server %s serves %s", cfg.base_url, served)
+    if cfg.native_vllm:
+        client = _native_vllm_client(cfg)
+        served = cfg.served_model_name
+        log.info("native vLLM engine loaded from %s at revision %s", cfg.model_path, cfg.model_revision)
+    else:
+        served = check_server(cfg)
+        client = None
+        log.info("server %s serves %s", cfg.base_url, served)
 
     rows: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     private: list[dict[str, Any]] = []
+    training_records: list[dict[str, Any]] = []
     reused = 0
 
     started = time.monotonic()
@@ -1346,7 +1486,7 @@ def collect(
             deadline = time.monotonic() + cfg.timeout_s_per_rollout
             outcome = run_one_rollout(
                 cfg=cfg,
-                client=_client(cfg.base_url, cfg.api_key),
+                client=client if cfg.native_vllm else _client(cfg.base_url, cfg.api_key),
                 task=task,
                 rollout_id=rollout_id,
                 rollout_index=index,
@@ -1366,6 +1506,27 @@ def collect(
                     "infrastructure_failure": outcome.infrastructure_failure,
                 }
             )
+            if cfg.capture_training_trace and outcome.training_turns and outcome.infrastructure_failure is None:
+                training_records.append(
+                    make_rollout_record(
+                        run_id=cfg.run_id,
+                        rollout_id=rollout_id,
+                        task_id=task_id,
+                        model=cfg.model_name,
+                        model_revision=cfg.model_revision,
+                        prompt_config_version=cfg.prompt_version,
+                        tools_version=cfg.tools_version,
+                        temperature=cfg.temperature,
+                        top_p=cfg.top_p,
+                        seed=int(outcome.row["agent"]["sampling_seed"]),
+                        turns=outcome.training_turns,
+                    )
+                )
+            elif cfg.capture_training_trace and outcome.infrastructure_failure is None:
+                raise CollectorError(
+                    f"{rollout_id} produced no authentic token-level turns; refusing to write a partial "
+                    "training sidecar or treat count-only telemetry as training evidence"
+                )
             if outcome.stopped_on in {"error", "infrastructure_error"}:
                 failures.append(
                     {
@@ -1458,8 +1619,14 @@ def collect(
     #   baseline_acceptance   - the run-level guards' verdict
     #   training_suitability  - always false here; stated, not inferred
     persisted = _persist_evidence(cfg, rows, private, summary)
+    training_persisted = _persist_training_evidence(
+        cfg,
+        training_records,
+        expected_count=len(task_ids) * per_task,
+    )
     summary["collection_completed"] = True
     summary["evidence_persisted"] = persisted
+    summary["training_evidence_persisted"] = training_persisted
     summary["baseline_acceptance"] = {
         "passed": summary["baseline_valid"],
         "problems": list(summary["validity_problems"]),
@@ -1584,6 +1751,33 @@ def _persist_evidence(
             "refusing to report a batch whose private evidence is incomplete"
         )
     return report
+
+
+def _persist_training_evidence(
+    cfg: BaselineConfig,
+    records: list[dict[str, Any]],
+    *,
+    expected_count: int,
+) -> dict[str, Any] | None:
+    """Persist the separate token-level sidecar when explicitly enabled."""
+    if not cfg.capture_training_trace:
+        return None
+    if len(records) != expected_count:
+        raise CollectorError(
+            "token-level training evidence is incomplete: expected one private record per configured rollout, "
+            f"got {len(records)}"
+        )
+    write_private_training_jsonl(records, cfg.training_trace_path)
+    actual_lines = sum(1 for _ in cfg.training_trace_path.open(encoding="utf-8"))
+    if actual_lines != len(records):
+        raise CollectorError(
+            f"{cfg.training_trace_path} holds {actual_lines} private training records but {len(records)} were collected"
+        )
+    return {
+        "path": str(cfg.training_trace_path),
+        "n_records": actual_lines,
+        "mode": f"{stat.S_IMODE(cfg.training_trace_path.stat().st_mode):04o}",
+    }
 
 
 def _public_context_telemetry(
@@ -1728,7 +1922,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="do not fail when every rollout scores the same (smoke runs only)",
     )
-    parser.add_argument("--dry-run", action="store_true", help="check the server and the task list, collect nothing")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="check the serving configuration and task list, collect nothing",
+    )
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -1798,7 +1996,12 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     if args.dry_run:
-        served = check_server(cfg)
+        if cfg.native_vllm:
+            if not cfg.model_path.is_dir():
+                raise CollectorError(f"pinned local model path does not exist: {cfg.model_path}")
+            served = cfg.served_model_name
+        else:
+            served = check_server(cfg)
         ids = task_ids if task_ids else cfg.task_subset
         for task_id in ids:
             find_task(task_id, split=cfg.split)

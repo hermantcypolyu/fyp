@@ -36,17 +36,17 @@
       "properties": {
         "error_type": {
           "type": "string",
-          "enum": ["context_budget_exceeded", "tokenizer_unavailable", "transport_error"],
-          "description": "context_budget_exceeded: the prompt plus the reserved completion would not fit the model window, so the request was never sent. tokenizer_unavailable: no exact token count was possible, so the run stopped rather than guess."
+          "enum": ["context_budget_exceeded", "tokenizer_unavailable", "transport_error", "native_vllm_error", "training_trace_unavailable"],
+          "description": "context_budget_exceeded: the prompt plus the reserved completion would not fit the model window, so the request was never sent. tokenizer_unavailable: no exact token count was possible, so the run stopped rather than guess. native_vllm_error: the native engine call failed or did not return one completion. training_trace_unavailable: the completion lacked authentic token evidence."
         },
         "stage": {
           "type": "string",
-          "enum": ["preflight", "preflight_after_compaction", "server"],
-          "description": "Where it failed. 'preflight' = the first request of the rollout was over budget. 'preflight_after_compaction' = compaction ran and the prompt was still too large. 'server' = the request was sent and the server itself refused it, which means the local probe under-counted."
+          "enum": ["preflight", "preflight_after_compaction", "server", "generation", "generation_response"],
+          "description": "Where it failed. 'preflight' = the first request of the rollout was over budget. 'preflight_after_compaction' = compaction ran and the prompt was still too large. 'server' = the request was sent and the server itself refused it, which means the local probe under-counted. 'generation' = native vLLM did not return a usable completion. 'generation_response' = generated output did not contain authentic token evidence."
         },
         "model_executed": {
           "type": "boolean",
-          "description": "False means no token was generated: the failure happened before the model was invoked. That is what separates an episode that never happened from one that scored badly."
+          "description": "True when the generation request reached the model engine before the infrastructure failure; false when it failed before invocation. This records execution, not reward eligibility."
         },
         "reward_eligible": {
           "type": "boolean",

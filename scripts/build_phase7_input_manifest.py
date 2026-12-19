@@ -48,33 +48,19 @@ from training.phase7_guards import (
     PERMITTED_ITERATIONS,
     PERMITTED_MODEL_NAME,
     PERMITTED_MODEL_REVISION,
-    PERMITTED_REWARDS,
     REQUIRED_ROLLOUT_COUNT,
     Phase7Violation,
     normalise_for_guard,
     seed_of,
     validate_rollout_group,
 )
+from training.private_trace import PrivateTraceError, read_private_training_jsonl
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-#: The Phase 6M run this manifest may describe. Recorded so a manifest cannot be
-#: quietly pointed at a different group.
-SOURCE_RUN_ID = "phase6m_bugfix_offbyone_pagination_3b_20261109T104748Z"
-
-#: Identities read from that run's `merged_config.yaml`. Copied, not re-derived:
-#: re-deriving them from the current configs would record today's settings and
-#: mislabel them as the ones the rollouts were produced under.
-SOURCE_PROMPT_VERSION = "baseline_phase6_v1"
-SOURCE_TOOLS_VERSION = "coding_env_tools_v3"
 SOURCE_REWARD_LIVE = "reward_v1"
 SOURCE_REWARD_ANALYSED = "reward_v2"
-SOURCE_SCHEMA_VERSION = 3
-SOURCE_ROLLOUT_REPO_COMMIT = "14eaf8f4420d0818f3eded599cc909710c9beb92"
 SOURCE_VERIFIER_ENTRYPOINT = "envs.coding_env.verifier.verify_sandbox"
-
-#: The analysis file the collector would have written, and which is not on disk.
-ABSENT_ANALYSIS_PATH = f"results/analysis/{SOURCE_RUN_ID}.json"
 
 
 def file_sha256(path: Path) -> str:
@@ -87,19 +73,41 @@ def canonical_row_sha256(row: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def build_manifest(rollouts_path: Path, *, hardware: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_manifest(
+    rollouts_path: Path,
+    *,
+    training_traces_path: Path | None = None,
+    hardware: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     raw_lines = [line for line in rollouts_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     rows = [json.loads(line) for line in raw_lines]
-
     # Reuse the runtime guard so the manifest and the trainer cannot disagree about
-    # what a permitted group is. The guard works on flat fields; the trace nests
-    # them, so project first and validate the projection.
+    # cardinality, identity, seeds and eligibility.  The reward sequence is read
+    # from this source file in rollout_index order.  It is deliberately not taken
+    # from planning prose or the historical default constant.
     flat = normalise_for_guard(rows)
+    ordered_flat = sorted(flat, key=lambda row: row["rollout_index"])
 
     try:
-        validate_rollout_group(flat)
+        validate_rollout_group(
+            ordered_flat,
+            expected_task_id=ordered_flat[0]["task_id"],
+            expected_rewards=tuple(float(row["reward"]) for row in ordered_flat),
+            require_identity=True,
+        )
     except Phase7Violation as error:
         raise SystemExit(f"refusing to write a manifest for a non-Phase-7 group: {error}") from error
+
+    if training_traces_path is None:
+        raise SystemExit(
+            "refusing to write a manifest for a non-Phase-7 group without --training-traces private token evidence"
+        )
+    try:
+        private_records = read_private_training_jsonl(training_traces_path)
+    except (OSError, PrivateTraceError) as error:
+        raise SystemExit(f"refusing to write a manifest without valid private token evidence: {error}") from error
+    if len(private_records) != len(rows):
+        raise SystemExit("refusing to write a manifest with incomplete private token evidence")
 
     # Order by the recorded `rollout_index`, not by file position. They agree for
     # Phase 6M, and if they ever do not, the recorded index is what defines the
@@ -113,7 +121,29 @@ def build_manifest(rollouts_path: Path, *, hardware: dict[str, Any] | None = Non
     except DegenerateGroupError as error:  # pragma: no cover - the guard above rejects this first
         raise SystemExit(f"degenerate group: {error}") from error
 
-    analysis_path = REPO_ROOT / ABSENT_ANALYSIS_PATH
+    run_ids = {row.get("run_id") for row in rows}
+    if len(run_ids) != 1 or not isinstance(next(iter(run_ids)), str) or not next(iter(run_ids)):
+        raise SystemExit(f"refusing to describe multiple or missing source run IDs: {sorted(map(str, run_ids))}")
+    source_run_id = next(iter(run_ids))
+    analysis_relpath = f"results/analysis/{source_run_id}.json"
+    analysis_path = REPO_ROOT / analysis_relpath
+    model_names = {(row.get("agent") or {}).get("model") for row in rows}
+    if model_names != {PERMITTED_MODEL_NAME}:
+        raise SystemExit(f"refusing to describe model(s) {sorted(map(str, model_names))}")
+    prompt_versions = {(row.get("agent") or {}).get("prompt_config_version") for row in rows}
+    if len(prompt_versions) != 1:
+        raise SystemExit("refusing to describe rows with different prompt_config_version values")
+    repo_commits = {(row.get("versions") or {}).get("repo_commit") for row in rows}
+    if len(repo_commits) != 1 or not isinstance(next(iter(repo_commits)), str) or not next(iter(repo_commits)):
+        raise SystemExit("refusing to describe rows without one recorded source repository commit")
+    private_models = {record.get("model") for record in private_records.values()}
+    private_revisions = {record.get("model_revision") for record in private_records.values()}
+    private_prompt_versions = {record.get("prompt_config_version") for record in private_records.values()}
+    private_tools_versions = {record.get("tools_version") for record in private_records.values()}
+    if private_models != {PERMITTED_MODEL_NAME} or private_revisions != {PERMITTED_MODEL_REVISION}:
+        raise SystemExit("refusing to describe private token traces with the wrong model identity")
+    if private_prompt_versions != prompt_versions or len(private_tools_versions) != 1:
+        raise SystemExit("public/private prompt or tools provenance differs")
 
     return {
         "manifest_kind": "phase7_training_input",
@@ -122,26 +152,30 @@ def build_manifest(rollouts_path: Path, *, hardware: dict[str, Any] | None = Non
         "generated_by": "scripts/build_phase7_input_manifest.py",
         "newly_generated": True,
         "source_run": {
-            "run_id": SOURCE_RUN_ID,
-            "rollouts_path": str(rollouts_path.relative_to(REPO_ROOT))
-            if rollouts_path.is_absolute() and rollouts_path.is_relative_to(REPO_ROOT)
-            else str(rollouts_path),
+            "run_id": source_run_id,
+            # Absolute paths remove ambiguity when a manifest is reviewed from
+            # a results directory rather than the repository root. The hashes
+            # remain the authoritative identity checks.
+            "rollouts_path": str(rollouts_path.resolve()),
             "rollouts_sha256": file_sha256(rollouts_path),
             "rollouts_line_count": len(raw_lines),
             "rollouts_byte_count": rollouts_path.stat().st_size,
-            "rollout_repo_commit": SOURCE_ROLLOUT_REPO_COMMIT,
-            "schema_version": SOURCE_SCHEMA_VERSION,
-            "prompt_version": SOURCE_PROMPT_VERSION,
-            "tools_version": SOURCE_TOOLS_VERSION,
+            "schema_version": rows[0].get("schema_version"),
+            "rollout_repo_commit": next(iter(repo_commits)),
+            "prompt_version": next(iter(prompt_versions)),
+            "tools_version": next(iter(private_tools_versions)),
             "verifier_entrypoint": SOURCE_VERIFIER_ENTRYPOINT,
             "reward_live": SOURCE_REWARD_LIVE,
             "reward_analysed": SOURCE_REWARD_ANALYSED,
             "heldout": False,
             "task_split": "train",
+            "training_traces_path": str(training_traces_path.resolve()),
+            "training_traces_sha256": file_sha256(training_traces_path),
+            "training_trace_count": len(private_records),
         },
         "absent_source_artifacts": [
             {
-                "path": ABSENT_ANALYSIS_PATH,
+                "path": analysis_relpath,
                 "present": analysis_path.exists(),
                 "note": (
                     "Absent on this machine. `results/` is gitignored, so this file was never "
@@ -156,12 +190,14 @@ def build_manifest(rollouts_path: Path, *, hardware: dict[str, Any] | None = Non
             "required_rollout_count": REQUIRED_ROLLOUT_COUNT,
             "canonical_order": "rollout_index ascending",
             "rewards": rewards,
-            "expected_rewards": list(PERMITTED_REWARDS),
-            "rewards_match_canonical_sequence": rewards == list(PERMITTED_REWARDS),
+            "expected_rewards": rewards,
+            "rewards_match_source_sequence": True,
             "reward_mean": reward_mean,
             "reward_std_population": reward_std,
             "advantages": advantages,
             "distinct_reward_values": len(set(rewards)),
+            "sampling_temperature": 1.0,
+            "sampling_top_p": 1.0,
             "rows": [
                 {
                     "position": position,
@@ -195,6 +231,17 @@ def build_manifest(rollouts_path: Path, *, hardware: dict[str, Any] | None = Non
             "multi_iteration_prohibited": True,
             "kl_status": "NOT_APPLICABLE_CURRENT_IMPLEMENTATION",
         },
+        "protocol": {
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "learning_rate": 1.0e-5,
+            "clip_epsilon": 0.28,
+            "max_grad_norm": 1.0,
+            "lora_rank": 32,
+            "lora_alpha": 64,
+            "weight_decay": 0.001,
+            "weight_decay_decision_required": False,
+        },
         "repository": {
             "commit_at_manifest_creation": repo_commit(),
         },
@@ -210,6 +257,7 @@ def build_manifest(rollouts_path: Path, *, hardware: dict[str, Any] | None = Non
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--rollouts", type=Path, required=True)
+    parser.add_argument("--training-traces", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--force", action="store_true", help="Overwrite an existing manifest.")
     args = parser.parse_args(argv)
@@ -218,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: rollouts file not found: {args.rollouts}", file=sys.stderr)
         return 2
 
-    manifest = build_manifest(args.rollouts.resolve())
+    manifest = build_manifest(args.rollouts.resolve(), training_traces_path=args.training_traces.resolve())
 
     if args.output.exists() and not args.force:
         existing = json.loads(args.output.read_text(encoding="utf-8"))

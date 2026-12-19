@@ -138,6 +138,7 @@ def apply_run_identity(raw: dict[str, Any], run_id: str, run_dir: str) -> dict[s
     output["rollouts"] = f"{run_dir}/rollouts.jsonl"
     output["failures"] = f"{run_dir}/rollouts_failures.jsonl"
     output["private"] = f"{run_dir}/rollouts_private.jsonl"
+    output["training_traces"] = f"{run_dir}/training_traces.jsonl"
     # Analysis output is not under `results/raw/`, so it is derived from the run directory's
     # parent rather than assumed to be a sibling of the rollouts file.
     output["analysis"] = f"results/analysis/{run_id}.json"
@@ -162,6 +163,7 @@ def validate(raw: dict[str, Any]) -> dict[str, Any]:
         "output.run_id",
         "output.rollouts",
         "output.private",
+        "output.training_traces",
         "context.max_model_len",
         "context.tokenizer_path",
         "tasks.split",

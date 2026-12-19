@@ -251,21 +251,29 @@ def normalise_for_guard(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
     carries an infrastructure error is not a training candidate). The original
     rows are never mutated or reordered.
     """
-    return [
-        {
+    projected: list[dict[str, Any]] = []
+    for row in rows:
+        projected_row = {
             "task_id": task_id_of(row),
             "rollout_index": rollout_index_of(row),
             "reward": reward_of(row),
             "eligible_for_training": row.get("error") is None,
         }
-        for row in rows
-    ]
+        if "rollout_id" in row:
+            projected_row["rollout_id"] = row["rollout_id"]
+        seed = seed_of(row)
+        if seed is not None:
+            projected_row["sampling_seed"] = seed
+        projected.append(projected_row)
+    return projected
 
 
 def validate_rollout_group(
     rows: Sequence[Mapping[str, Any]],
     *,
     expected_task_id: str | None = None,
+    expected_rewards: Sequence[float] | None = None,
+    require_identity: bool = False,
 ) -> list[Mapping[str, Any]]:
     """Refuse anything but the four Phase 6M rows, in the recorded order.
 
@@ -319,15 +327,28 @@ def validate_rollout_group(
     if len(set(indices)) != len(indices):
         raise Phase7Violation(f"rollout_index values must be unique; found {indices}")
 
+    if require_identity:
+        if indices != list(range(REQUIRED_ROLLOUT_COUNT)):
+            raise Phase7Violation(f"rollout_index values must be exactly [0, 1, 2, 3] in recorded order; got {indices}")
+        rollout_ids = [row.get("rollout_id") for row in rows]
+        if any(not isinstance(value, str) or not value for value in rollout_ids):
+            raise Phase7Violation("every rollout must carry a non-empty rollout_id")
+        if len(set(rollout_ids)) != len(rollout_ids):
+            raise Phase7Violation(f"rollout_id values must be unique; found {rollout_ids}")
+        seeds = [seed_of(row) for row in rows]
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in seeds):
+            raise Phase7Violation("every rollout must carry an integer sampling_seed")
+        if len(set(seeds)) != len(seeds):
+            raise Phase7Violation(f"sampling_seed values must be unique; found {seeds}")
+
     if len(set(rewards)) < 2:
         raise Phase7Violation(
             f"rollout rewards are uniform, so the group is degenerate and has no relative signal: {rewards}"
         )
 
-    if list(rewards) != list(PERMITTED_REWARDS):
-        raise Phase7Violation(
-            f"reward sequence must be {list(PERMITTED_REWARDS)} in rollout_index order; got {rewards}"
-        )
+    required_rewards = list(PERMITTED_REWARDS if expected_rewards is None else expected_rewards)
+    if list(rewards) != required_rewards:
+        raise Phase7Violation(f"reward sequence must be {required_rewards} in rollout_index order; got {rewards}")
 
     return list(rows)
 

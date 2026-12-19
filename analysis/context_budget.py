@@ -513,17 +513,19 @@ def infrastructure_failure(
     stage: str,
     message: str,
     probe: Probe | None = None,
+    model_executed: bool = False,
 ) -> dict[str, Any]:
     """Build the record written in place of a reward row for an infrastructure fault.
 
-    The shape is deliberate: `reward_eligible: false` and `model_executed: false` mean a
-    downstream reader cannot mistake this for a scored episode, so it can be excluded
-    from reward distributions and GRPO groups without inspecting the message text.
+    The shape is deliberate: `reward_eligible: false` means a downstream reader cannot
+    mistake this for a scored episode, so it can be excluded from reward distributions and
+    GRPO groups without inspecting the message text. `model_executed` records whether the
+    generation request reached the model engine before the infrastructure failure.
     """
     record: dict[str, Any] = {
         "error_type": error_type,
         "stage": stage,
-        "model_executed": False,
+        "model_executed": model_executed,
         "reward_eligible": False,
         "message": _clip(message, 2000),
     }

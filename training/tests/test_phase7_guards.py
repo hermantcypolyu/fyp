@@ -386,6 +386,17 @@ def test_nested_row_with_error_is_ineligible():
         validate_rollout_group(normalise_for_guard(rows))
 
 
+def test_identity_mode_requires_unique_rollout_ids_and_sampling_seeds():
+    rows = make_trace_rows()
+    for index, row in enumerate(rows):
+        row["rollout_id"] = f"r{index}"
+    validate_rollout_group(normalise_for_guard(rows), require_identity=True)
+
+    rows[2]["agent"]["sampling_seed"] = rows[1]["agent"]["sampling_seed"]
+    with pytest.raises(Phase7Violation, match="sampling_seed"):
+        validate_rollout_group(normalise_for_guard(rows), require_identity=True)
+
+
 def test_missing_nested_fields_raise_rather_than_defaulting():
     """A row whose identity cannot be read must not silently become index-by-position."""
     row = make_trace_row(0, 0.0)

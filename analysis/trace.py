@@ -287,6 +287,7 @@ def build_row(
     turns_used: int | None = None,
     reward_components: dict[str, float | None] | None = None,
     error: BaseException | None = None,
+    infrastructure_failure: dict[str, Any] | None = None,
     validate: bool = True,
 ) -> dict[str, Any]:
     """Assemble one v3 trace row from a finished rollout.
@@ -319,7 +320,11 @@ def build_row(
     steps = _build_steps(calls, started_at=started, token_counts=step_token_counts)
     max_tool_calls = int(constraints.get("max_tool_calls", 40))
 
-    if error is not None or result is None:
+    if error is not None and infrastructure_failure is not None:
+        raise TraceError("a rollout cannot be both an infrastructure failure and a rollout error")
+    if infrastructure_failure is not None:
+        termination = "infrastructure_error"
+    elif error is not None or result is None:
         termination = "error"
     else:
         termination = _termination_reason(
@@ -423,6 +428,8 @@ def build_row(
             **versions.resolve_all(),
         },
     }
+    if infrastructure_failure is not None:
+        row["infrastructure_failure"] = infrastructure_failure
     if validate:
         _check_row_invariants(row)
         validate_row(row)

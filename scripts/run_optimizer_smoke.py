@@ -6,13 +6,14 @@ This script is deliberately small and trainer-independent. It proves that:
 - tool outputs do not receive gradients;
 - LoRA parameters update;
 - the base-model weights are byte-identical afterwards;
-- the adapter checkpoint saves and reloads correctly.
+- the adapter checkpoint saves and reloads correctly;
+- a bounded deterministic post-reload integrity probe is repeatable.
 
 Phase 7 scope, enforced by `training/phase7_guards.py`
 ------------------------------------------------------
 Exactly one model (the pinned 3B revision), exactly one four-rollout group,
-exactly one forward/backward/optimizer step, LoRA only, no generation of any
-kind, no existing adapter. The guards refuse before any model or tokenizer load,
+exactly one forward/backward/optimizer step, LoRA only, no rollout or evaluation
+generation, no existing adapter. The guards refuse before any model or tokenizer load,
 so a mistyped invocation costs nothing.
 
 What this script does *not* claim
@@ -21,13 +22,15 @@ There is no reference-policy KL term, so the KL column reads
 `NOT_APPLICABLE_CURRENT_IMPLEMENTATION` rather than 0.0. No rollout is generated:
 the input is recorded Phase 6M evidence. A single optimizer step on four rollouts
 is a feasibility check, not a training result, and no performance claim follows
-from it.
+from it. The deterministic post-reload probe is checkpoint integrity evidence,
+not held-out evaluation.
 """
 
 from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import math
 import os
@@ -36,11 +39,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-
-import torch
-from peft import LoraConfig, PeftModel, get_peft_model
-from torch.nn.utils import clip_grad_norm_
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from training.grpo_math import DegenerateGroupError, group_advantages
 from training.phase7_guards import (
@@ -58,12 +56,36 @@ from training.phase7_guards import (
     count_changed_tensors,
     load_permitted_model,
     load_permitted_tokenizer,
-    normalise_for_guard,
     tensor_digest,
     validate_execution_plan,
-    validate_rollout_group,
 )
-from training.rollout_adapter import EpisodeTrainingSample, adapt_rollout
+from training.phase7_manifest import verify_phase7_manifest
+from training.private_trace import adapt_public_and_private
+from training.rollout_adapter import EpisodeTrainingSample
+
+
+def checkpoint_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    for child in sorted(path.rglob("*")):
+        if child.is_file():
+            digest.update(str(child.relative_to(path)).encode("utf-8"))
+            with child.open("rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+    return digest.hexdigest()
+
+
+def deterministic_reload_probe(model: Any, tokenizer: Any, *, device: Any) -> str:
+    """Run two identical greedy forwards and require identical token IDs."""
+    prompt = "def add(a, b):\n    return"
+    model.eval()
+    encoded = tokenizer(prompt, return_tensors="pt").to(device)
+    with torch.no_grad():
+        first = model.generate(**encoded, max_new_tokens=4, do_sample=False)
+        second = model.generate(**encoded, max_new_tokens=4, do_sample=False)
+    if not torch.equal(first, second):
+        raise RuntimeError("post-reload deterministic inference produced different token IDs")
+    return hashlib.sha256(first.detach().cpu().numpy().tobytes()).hexdigest()
 
 
 def parse_args() -> argparse.Namespace:
@@ -71,7 +93,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rollouts",
         type=Path,
-        required=True,
+        required=False,
     )
     parser.add_argument(
         "--output-dir",
@@ -93,7 +115,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--temperature",
         type=float,
-        default=1.2,
+        default=1.0,
     )
     parser.add_argument(
         "--learning-rate",
@@ -103,7 +125,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--clip-epsilon",
         type=float,
-        default=0.2,
+        default=0.28,
     )
     parser.add_argument(
         "--max-grad-norm",
@@ -113,7 +135,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--lora-rank",
         type=int,
-        default=16,
+        default=32,
+    )
+    parser.add_argument(
+        "--lora-alpha",
+        type=int,
+        default=64,
+    )
+    parser.add_argument(
+        "--weight-decay",
+        type=float,
+        default=0.001,
+        help=("Approved Phase 7 protocol value. The historical custom script used 0.0, which is no longer accepted."),
     )
     # `--adapter-checkpoint` used to allow continuing an existing adapter. It is
     # gone rather than defaulted to None: an option that exists can be passed, and
@@ -122,16 +155,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--diagnostic-input-manifest",
         type=Path,
-        default=None,
+        required=True,
         help=(
             "Phase 7 Part C input manifest to verify against these rollouts before "
-            "training. Optional, but recorded in the metrics when supplied."
+            "training. The manifest records and verifies both public and private input artifacts."
         ),
+    )
+    parser.add_argument(
+        "--training-traces",
+        type=Path,
+        required=True,
+        help="owner-only token-level training trace JSONL",
     )
     return parser.parse_args()
 
 
-def load_samples(path: Path) -> tuple[list[EpisodeTrainingSample], list[dict[str, Any]]]:
+def load_samples(
+    manifest_path: Path,
+    *,
+    rollouts_path: Path | None,
+    training_traces_path: Path,
+) -> tuple[list[EpisodeTrainingSample], list[dict[str, Any]], dict[str, Any]]:
     """Adapt the recorded rollout rows, refusing anything but the Phase 7 group.
 
     Returns the adapted samples *and* the raw rows, because the guard needs the
@@ -144,32 +188,22 @@ def load_samples(path: Path) -> tuple[list[EpisodeTrainingSample], list[dict[str
     a three-member group whose advantages are computed over three rewards. The old
     behaviour printed a warning and continued; Phase 7 requires four rows or none.
     """
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-    # Cardinality, single-task, uniqueness and the exact reward sequence are all
-    # checked on the raw rows before a single model or tokenizer is constructed.
-    # The recorded trace nests the guard's fields (`agent.rollout_index`,
-    # `result.reward`, `task.id`), so project first; the guard validates the
-    # projection while the rows below stay untouched.
-    validate_rollout_group(normalise_for_guard(rows))
-
-    samples: list[EpisodeTrainingSample] = []
-
-    for index, row in enumerate(rows, start=1):
-        sample = adapt_rollout(row)
-
-        if sample is None:
-            raise Phase7Violation(
-                f"Rollout {index} has no trainable turns. Dropping it would change the group "
-                "from four members to three and recompute the advantages over a different group."
-            )
-
-        samples.append(sample)
-
+    rows, private_records, manifest = verify_phase7_manifest(
+        manifest_path,
+        rollouts_path=rollouts_path,
+        training_traces_path=training_traces_path,
+    )
+    rows = sorted(rows, key=lambda row: row["agent"]["rollout_index"])
+    samples = [
+        adapt_public_and_private(
+            row,
+            private_records[(row["run_id"], row["rollout_id"])],
+        )
+        for row in rows
+    ]
     if len(samples) != len(rows):
         raise Phase7Violation(f"Expected {len(rows)} training samples; adapted {len(samples)}.")
-
-    return samples, rows
+    return samples, rows, manifest
 
 
 def compute_advantages(
@@ -304,10 +338,65 @@ def main() -> None:
             f"({sys.executable})."
         )
 
+    # Validate the complete public/private input pair before importing the GPU
+    # stack.  This keeps a stale manifest or fabricated transcript from causing
+    # any model-side side effect.  Dependency imports happen only after this
+    # disk-only gate succeeds.
+    samples, raw_rows, input_manifest = load_samples(
+        args.diagnostic_input_manifest,
+        rollouts_path=args.rollouts,
+        training_traces_path=args.training_traces,
+    )
+    protocol = input_manifest["protocol"]
+    cli_protocol = {
+        "temperature": args.temperature,
+        "learning_rate": args.learning_rate,
+        "clip_epsilon": args.clip_epsilon,
+        "max_grad_norm": args.max_grad_norm,
+        "lora_rank": args.lora_rank,
+        "lora_alpha": args.lora_alpha,
+        "weight_decay": args.weight_decay,
+    }
+    for key, value in cli_protocol.items():
+        if value != protocol[key]:
+            raise Phase7Violation(
+                f"CLI {key}={value!r} disagrees with the verified Phase 7 manifest value {protocol[key]!r}"
+            )
+
+    global torch, LoraConfig, PeftModel, get_peft_model, clip_grad_norm_, AutoModelForCausalLM, AutoTokenizer
+    try:
+        import torch as torch_module
+        from peft import LoraConfig as lora_config_type
+        from peft import PeftModel as peft_model_type
+        from peft import get_peft_model as get_peft_model_function
+        from torch.nn.utils import clip_grad_norm_ as clip_grad_norm_function
+        from transformers import AutoModelForCausalLM as auto_model_type
+        from transformers import AutoTokenizer as auto_tokenizer_type
+    except ImportError as error:
+        raise Phase7Violation(
+            "Phase 7 model environment is unavailable after input validation. "
+            "Install/use the pinned serving environment on the A6000 host."
+        ) from error
+    torch = torch_module
+    LoraConfig = lora_config_type
+    PeftModel = peft_model_type
+    get_peft_model = get_peft_model_function
+    clip_grad_norm_ = clip_grad_norm_function
+    AutoModelForCausalLM = auto_model_type
+    AutoTokenizer = auto_tokenizer_type
+
     visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", "")
     print("Interpreter:", sys.executable)
     print("Python:", sys.version.split()[0])
     print("CUDA_VISIBLE_DEVICES:", visible_devices or "<unset>")
+
+    if visible_devices != "0":
+        raise Phase7Violation(
+            "Phase 7 requires CUDA_VISIBLE_DEVICES=0 exactly. GPU 1 and an unset/multi-GPU visibility "
+            "setting are prohibited."
+        )
+    if args.weight_decay != 0.001:
+        raise Phase7Violation("Phase 7 approved protocol requires weight_decay=0.001")
 
     # Exactly one visible device, and it must be requested explicitly. Without
     # this, an unset CUDA_VISIBLE_DEVICES would let torch enumerate every card and
@@ -373,9 +462,7 @@ def main() -> None:
     )
     print("Model:", args.model)
     print("Revision:", args.revision)
-    print("Loading rollouts:", args.rollouts)
-
-    samples, raw_rows = load_samples(args.rollouts)
+    print("Loading rollouts:", args.rollouts or "from manifest")
     advantages, reward_mean, reward_std = compute_advantages(samples)
 
     rewards = [sample.reward for sample in samples]
@@ -445,7 +532,7 @@ def main() -> None:
 
     lora_config = LoraConfig(
         r=args.lora_rank,
-        lora_alpha=args.lora_rank * 2,
+        lora_alpha=args.lora_alpha,
         lora_dropout=0.0,
         bias="none",
         task_type="CAUSAL_LM",
@@ -498,7 +585,7 @@ def main() -> None:
     optimizer = torch.optim.AdamW(
         trainable_parameters,
         lr=args.learning_rate,
-        weight_decay=0.0,
+        weight_decay=args.weight_decay,
         betas=(0.9, 0.999),
         eps=1.0e-8,
     )
@@ -691,6 +778,9 @@ def main() -> None:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(checkpoint_dir)
     tokenizer.save_pretrained(checkpoint_dir)
+    checkpoint_digest = checkpoint_sha256(checkpoint_dir)
+    if len(checkpoint_digest) != 64:
+        raise RuntimeError("checkpoint SHA-256 could not be computed")
 
     saved_adapter = adapter_parameter_snapshot(model)
 
@@ -720,12 +810,12 @@ def main() -> None:
         "learning_rate": args.learning_rate,
         "adamw_betas": [0.9, 0.999],
         "adamw_eps": 1.0e-8,
-        "weight_decay": 0.0,
+        "weight_decay": args.weight_decay,
         "clip_epsilon": args.clip_epsilon,
         "max_grad_norm": args.max_grad_norm,
         "gradient_clipping_bound": clipped_gradient_norm_value < raw_gradient_norm,
         "lora_rank": args.lora_rank,
-        "lora_alpha": args.lora_rank * 2,
+        "lora_alpha": args.lora_alpha,
         "iterations": 1,
         "planned_optimizer_steps": EXPECTED_OPTIMIZER_STEPS,
         # Measured, not asserted: the counter increments only after step() returns.
@@ -750,9 +840,14 @@ def main() -> None:
         "parameter_delta_l2": delta_l2,
         "max_absolute_parameter_delta": max_absolute_delta,
         "base_tensors_fingerprinted": len(base_manifest_before),
+        "base_tensor_manifest_before": {name: digest.as_dict() for name, digest in base_manifest_before.items()},
         "base_tensors_changed": total_base_changes,
+        "base_tensor_manifest_after": {name: digest.as_dict() for name, digest in base_manifest_after.items()},
         "base_tensor_changes": {kind: names for kind, names in base_changes.items() if names},
         "checkpoint_saved": checkpoint_dir.exists(),
+        "checkpoint_sha256": checkpoint_digest,
+        "lora_digest_before": lora_digest_before,
+        "lora_digest_after": lora_digest_after,
         "checkpoint_reloaded": False,
         "prohibited_paths_disabled": {
             "rollout_generation": False,
@@ -764,6 +859,9 @@ def main() -> None:
         "peak_vram_mb": peak_vram_mb,
         "training_seconds": training_seconds,
         "gpu": torch.cuda.get_device_name(device),
+        "input_manifest": str(args.diagnostic_input_manifest),
+        "input_manifest_sha256": hashlib.sha256(args.diagnostic_input_manifest.read_bytes()).hexdigest(),
+        "training_traces": str(args.training_traces),
     }
 
     metrics_path.write_text(
@@ -808,6 +906,13 @@ def main() -> None:
     )
 
     reloaded_adapter = adapter_parameter_snapshot(reloaded_model)
+    reloaded_base_manifest = base_tensor_manifest(reloaded_model.named_parameters())
+    reload_base_changes = compare_base_manifests(base_manifest_before, reloaded_base_manifest)
+    if any(reload_base_changes.values()):
+        raise RuntimeError(
+            "Reloaded base-model tensors differ from the pre-step base manifest: "
+            + json.dumps({kind: names[:10] for kind, names in reload_base_changes.items() if names})
+        )
 
     # Strict key equality, not an intersection. The previous version compared only
     # keys present on both sides, so a checkpoint missing an adapter tensor, or
@@ -836,6 +941,11 @@ def main() -> None:
     metrics["reload_missing_adapter_keys"] = missing_keys
     metrics["reload_unexpected_adapter_keys"] = unexpected_keys
     metrics["reload_max_parameter_difference"] = reload_max_difference
+    metrics["reload_base_tensor_changes"] = reload_base_changes
+
+    deterministic_probe_digest = deterministic_reload_probe(reloaded_model, tokenizer, device=device)
+    metrics["post_reload_deterministic_inference"] = True
+    metrics["post_reload_inference_digest"] = deterministic_probe_digest
 
     metrics_path.write_text(
         json.dumps(metrics, indent=2),
