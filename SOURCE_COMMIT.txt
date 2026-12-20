@@ -4,9 +4,9 @@ Source baseline
 This source package starts from Git commit
 cf6bf0b1d78429b8380005dea06d2c374fa36619 on branch phase7-gpu-validation.
 
-CPU-safe packaging changes were made locally in commits 3b581a1, 76a20c1,
-4d5c117, 5d88f38, d6ed239, and 951e95d. These packaging commits were not
-pushed to GitHub.
+CPU-safe packaging and authorization changes were made locally in commits
+3b581a1, 76a20c1, 4d5c117, 5d88f38, d6ed239, 951e95d, and 2ad2b26. These
+commits were not pushed to GitHub.
 The ZIP omits the `.git` directory while retaining this provenance record.
 
 The package excludes model weights, private evidence, credentials, caches,

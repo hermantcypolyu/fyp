@@ -21,10 +21,13 @@ The focused Phase 8 CPU suite was executed with the repository project virtual e
 Result:
 
 ```text
-82 passed, 1 skipped in 0.79s
+87 passed in 0.66s
 ```
 
-The skipped test requires a root-owned POSIX authorization filesystem. This build environment runs as an unprivileged user and cannot reproduce that operating-system trust-boundary test.
+The authorization regression tests cover the non-root `gpuusers` design using
+mocked group membership and real user-owned mode-0400 temporary files. A real
+Polyverse `gpuusers` membership check remains an environment-dependent
+deployment check.
 
 Static checks run on the complete source tree:
 

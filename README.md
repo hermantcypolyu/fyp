@@ -124,15 +124,21 @@ CUDA_VISIBLE_DEVICES='' uv run python scripts/phase8_cpu_preflight.py --verify -
 
 GPU compatibility is still a separate, authorized step. The smoke harness
 does not run coding tasks, training, or the full Phase 8 evaluator. It requires
-an external root-issued artifact bound to the exact commit, manifest digest,
-evaluation-input digest, GPU 0, and the purpose `phase8_v3_gpu_smoke`.
+an external user-issued artifact created by the authorized Polyverse account in
+the `gpuusers` group. The artifact is bound to the exact commit, manifest
+digest, evaluation-input digest, GPU 0, the current UID, and the purpose
+`phase8_v3_gpu_smoke`. Root or sudo access is not required.
 The caller must select GPU 0 explicitly and must not rely on the harness to
 override device selection:
 
 ```bash
+uv run python scripts/issue_phase8_user_authorization.py \
+  --authorization-file "$HOME/.phase8/authorization.json" \
+  --purpose phase8_v3_gpu_smoke \
+  --operator-approval "I authorize the bounded Phase 8 v3 GPU 0 smoke test."
 timeout --signal=TERM --kill-after=30s 600s \
   env CUDA_VISIBLE_DEVICES=0 uv run python scripts/phase8_gpu0_smoke.py \
-  --authorization-file /root/phase8/authorization.json
+  --authorization-file "$HOME/.phase8/authorization.json"
 ```
 
 Do not create an authorization artifact in the repository. Do not run the

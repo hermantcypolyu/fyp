@@ -18,13 +18,13 @@ artifacts remain unchanged and are not admissible as v3 evidence.
   explicit implementation source list and records the audited base commit.
   The manifest itself is excluded to avoid circular hashing.
 - Evaluation-input scheme: `phase8_task_trees_and_runtime_files_sha256_v1`.
-  The synchronized smoke-remediation manifest binds 264 file hashes: 232 files
-  in the frozen 25 selected train-task trees and 32 explicitly selected runtime
-  files, including `scripts/phase8_gpu0_smoke.py`.
+  The synchronized non-root authorization manifest binds 265 file hashes: 232
+  files in the frozen 25 selected train-task trees and 33 explicitly selected
+  runtime files, including the GPU smoke harness and user authorization issuer.
 - Evaluation-input digest:
-  `a46fe66f818d6398679193031efc994fbbe8708b59fed9ef771cfab310e57f7d`
+  `8a827f801205a3accf37423cc9c7f0152ddd29e73d01b6a4a61c182b7593c8e4`
 - Validation manifest SHA-256:
-  `57d0b509e04f3f207918e8eb6c77a5dbca5ba8158c1d67b06f7430167c3fbc51`
+  `04bcd2598935a6126f22ebe61882cdd6435517067796bb167fa4431b5fb12704`
 - Context-policy SHA-256:
   `2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9`
 - Phase 7 adapter checkpoint SHA-256:
@@ -72,14 +72,16 @@ Phase 8 evaluator. Smoke authorization cannot authorize
 and full-inference authorization cannot authorize the smoke harness.
 
 The artifact is a UTF-8 JSON object, at most 64 KiB, installed outside the
-repository as a root-owned, read-only regular file with one link. Every parent
-directory must be root-owned and not group/world writable; symlinks are
-rejected. The root account is the external issuer/trust boundary. No signing
-key infrastructure is introduced, and **no authorization artifact has been
-issued**. `--execute-inference` alone is not authorization.
+repository as a current-user-owned mode-0400 regular file with one link. Every
+parent directory must be root-owned or current-user-owned and non-writable by
+group/world; symlinks are rejected. The institutional trust boundary is the
+managed Polyverse account and its `gpuusers` membership. The artifact binds the
+current UID and group, and can be created without sudo by
+`scripts/issue_phase8_user_authorization.py`. No authorization artifact has
+been issued here. `--execute-inference` alone is not authorization.
 
 This design prevents accidental execution and ordinary unauthorized CLI/direct
-entry-point calls that lack a root-issued artifact. It is not tamper-proof
+entry-point calls that lack an explicit user-bound artifact. It is not tamper-proof
 against arbitrary malicious Python code running with the same OS privileges:
 such code can bypass or replace in-process checks or invoke a GPU API directly.
 Protection against that threat requires an external launcher/service and OS
@@ -95,8 +97,7 @@ current manifest; this report grants none.
 The prior execution report recorded **131 passing CPU tests**, Ruff success,
 and a passing preflight. Those results remain attributed to that execution
 report. In this source-only packaging environment, the focused Phase 8 CPU
-suite was independently run and produced **82 passed, 1 skipped**. The skipped
-test requires a root-owned POSIX authorization filesystem. Ruff and formatting
+suite was independently run and produced **87 passed**. Ruff and formatting
 checks passed, and `git diff --check` passed. The complete repository suite and
 manifest preflight were not independently certified here because historical
 evidence and the Phase 7 checkpoint/model artifacts are absent from this

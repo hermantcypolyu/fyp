@@ -18,8 +18,12 @@ held-out seal metadata but excludes held-out task contents.
 - Kept authorization before model loading and CUDA-dependent engine creation.
 - Added cleanup-safe engine handling and bounded request timeout behavior.
 - Corrected CPU smoke tests to model native base versus LoRA routing.
-- Made the root-owned authorization filesystem test skip only when this test
-  environment cannot provide its required POSIX root trust boundary.
+- Replaced the unnecessary root-owned authorization requirement with a
+  non-root `gpuusers` authorization boundary, while retaining strict path,
+  ownership, mode, link-count, digest, purpose, and GPU 0 checks.
+- Added `scripts/issue_phase8_user_authorization.py` to create a user-owned
+  mode-0400 artifact without sudo and included it in the 265-file provenance
+  boundary.
 - Updated the frozen validation manifest for the final smoke-harness source
   hash and evaluation-input digest.
 - Corrected readiness documentation so historical agent-reported test counts
@@ -56,10 +60,8 @@ CUDA_VISIBLE_DEVICES='' /path/to/python -m pytest \
   training/tests/test_vllm_adapter.py -q
 ```
 
-Observed result in the build environment: **82 passed, 1 skipped**. The skip
-is the root-owned POSIX authorization filesystem test because this environment
-runs as an unprivileged user. Ruff check, Ruff format check, and `git diff --check`
-also passed. The complete repository suite and CPU preflight were attempted but
+Observed result in the build environment: **87 passed**. Ruff check, Ruff
+format check, and `git diff --check` also passed. The complete repository suite and CPU preflight were attempted but
 could not be certified because historical evidence, model/checkpoint artifacts,
 and the repository-local virtual environment are not present in this source
 package. See `VERIFICATION_REPORT.md` for the exact limitation.
@@ -81,16 +83,20 @@ CUDA_VISIBLE_DEVICES='' uv run ruff format --check .
 CUDA_VISIBLE_DEVICES='' uv run python scripts/phase8_cpu_preflight.py --verify --require-clean-git
 ```
 
-The final smoke step is separate and requires a designated administrator to
-issue an external, root-owned, read-only authorization file outside the
-repository. The file must bind the exact checkout commit, manifest SHA-256,
-evaluation-input digest, GPU index `0`, and purpose
-`phase8_v3_gpu_smoke`. After authorization, the caller selects GPU 0 and runs:
+The final smoke step is separate and requires the authorized Polyverse user in
+the `gpuusers` group to create an external mode-0400 authorization file outside
+the repository. The file binds the current UID, exact checkout commit,
+manifest SHA-256, evaluation-input digest, GPU index `0`, and purpose
+`phase8_v3_gpu_smoke`. Root or sudo access is not required:
 
 ```bash
+uv run python scripts/issue_phase8_user_authorization.py \
+  --authorization-file "$HOME/.phase8/authorization.json" \
+  --purpose phase8_v3_gpu_smoke \
+  --operator-approval "I authorize the bounded Phase 8 v3 GPU 0 smoke test."
 timeout --signal=TERM --kill-after=30s 600s \
   env CUDA_VISIBLE_DEVICES=0 uv run python scripts/phase8_gpu0_smoke.py \
-  --authorization-file /root/phase8/authorization.json
+  --authorization-file "$HOME/.phase8/authorization.json"
 ```
 
 This smoke command does not run coding tasks, training, held-out evaluation,

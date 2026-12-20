@@ -33,7 +33,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--authorization-file",
         type=Path,
         required=True,
-        help="root-issued smoke-only GPU authorization artifact",
+        help="user-issued smoke-only GPU authorization artifact for a gpuusers account",
     )
     return parser.parse_args(argv)
 

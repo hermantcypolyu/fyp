@@ -74,6 +74,7 @@ GPU_AUTHORIZATION_SCHEMA = "phase8_gpu_authorization_v1"
 GPU_SMOKE_AUTHORIZATION_PURPOSE = "phase8_v3_gpu_smoke"
 GPU_INFERENCE_AUTHORIZATION_PURPOSE = "phase8_v3_inference"
 GPU_AUTHORIZATION_PURPOSE = GPU_INFERENCE_AUTHORIZATION_PURPOSE
+GPU_AUTHORIZATION_GROUP = "gpuusers"
 
 
 class Phase8ExecutionError(RuntimeError):
@@ -174,7 +175,15 @@ def _execution_provenance() -> dict[str, Any]:
     }
 
 
-def _read_root_issued_authorization(path: Path) -> dict[str, Any]:
+def _read_user_issued_authorization(path: Path) -> dict[str, Any]:
+    """Read an explicit authorization artifact for the current gpuusers user.
+
+    Root ownership is not a project requirement. The institutional trust
+    boundary is the managed Unix account and its membership in ``gpuusers``.
+    Descriptor-relative, no-follow reads still protect the artifact from path
+    traversal, symlink substitution, hard-link replacement, and mid-read
+    mutation.
+    """
     path = Path(path)
     if not path.is_absolute() or ".." in path.parts or path == Path("/"):
         raise Phase8ExecutionError("GPU authorization must be an absolute path without traversal")
@@ -186,21 +195,42 @@ def _read_root_issued_authorization(path: Path) -> dict[str, Any]:
         raise Phase8ExecutionError("GPU authorization must be stored outside the evaluation repository")
     if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise Phase8ExecutionError("GPU authorization requires POSIX no-follow filesystem access")
+    if not hasattr(os, "geteuid"):
+        raise Phase8ExecutionError("GPU authorization requires a POSIX user identity")
+    euid = os.geteuid()
+    try:
+        import grp
+
+        group = grp.getgrnam(GPU_AUTHORIZATION_GROUP)
+    except (ImportError, KeyError) as exc:
+        raise Phase8ExecutionError(
+            f"required GPU authorization group is unavailable: {GPU_AUTHORIZATION_GROUP}"
+        ) from exc
+    if group.gr_gid not in set(os.getgroups()) | {os.getgid()}:
+        raise Phase8ExecutionError(f"current user is not a member of {GPU_AUTHORIZATION_GROUP}")
 
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     current_fd = os.open("/", flags)
     file_fd: int | None = None
     try:
         root_info = os.fstat(current_fd)
-        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0:
-            raise Phase8ExecutionError("GPU authorization filesystem root is not trusted")
+        if not stat.S_ISDIR(root_info.st_mode):
+            raise Phase8ExecutionError("GPU authorization filesystem root is not a directory")
         for component in path.parts[1:-1]:
             next_fd = os.open(component, flags, dir_fd=current_fd)
             os.close(current_fd)
             current_fd = next_fd
             info = os.fstat(current_fd)
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
-                raise Phase8ExecutionError("GPU authorization parent directories must be root-owned and non-writable")
+            mode = stat.S_IMODE(info.st_mode)
+            safe_sticky_system_dir = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid not in {0, euid}
+                or (mode & 0o022 and not safe_sticky_system_dir)
+            ):
+                raise Phase8ExecutionError(
+                    "GPU authorization parent directories must be root-owned or user-owned and non-writable"
+                )
 
         file_fd = os.open(
             path.parts[-1],
@@ -210,12 +240,13 @@ def _read_root_issued_authorization(path: Path) -> dict[str, Any]:
         info = os.fstat(file_fd)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != 0
+            or info.st_uid != euid
             or info.st_nlink != 1
             or stat.S_IMODE(info.st_mode) & 0o222
+            or stat.S_IMODE(info.st_mode) & 0o077
             or not stat.S_IMODE(info.st_mode) & 0o400
         ):
-            raise Phase8ExecutionError("GPU authorization must be a root-owned, read-only regular file")
+            raise Phase8ExecutionError("GPU authorization must be a user-owned 0400 regular file")
         chunks = []
         size = 0
         while block := os.read(file_fd, 16_384):
@@ -240,9 +271,11 @@ def _read_root_issued_authorization(path: Path) -> dict[str, Any]:
             raise Phase8ExecutionError("GPU authorization is not valid UTF-8 JSON") from exc
         if not isinstance(record, dict):
             raise Phase8ExecutionError("GPU authorization must be a JSON object")
+        if record.get("authorized_uid") != euid or record.get("authorized_group") != GPU_AUTHORIZATION_GROUP:
+            raise Phase8ExecutionError("GPU authorization is not bound to the current gpuusers user")
         return record
     except OSError as exc:
-        raise Phase8ExecutionError(f"cannot safely read external GPU authorization: {path}") from exc
+        raise Phase8ExecutionError(f"cannot safely read external user GPU authorization: {path}") from exc
     finally:
         if file_fd is not None:
             os.close(file_fd)
@@ -270,6 +303,9 @@ def _validate_gpu_authorization_record(
         "evaluation_inputs_sha256": evaluation_inputs_sha256,
         "gpu_index": 0,
         "purpose": required_purpose,
+        "authorization_mode": "non_root_user",
+        "authorized_uid": None,
+        "authorized_group": GPU_AUTHORIZATION_GROUP,
     }
     if not isinstance(record, dict) or set(record) != {*required, "operator_approval"}:
         raise Phase8ExecutionError("GPU authorization fields are missing, extra, or malformed")
@@ -277,10 +313,20 @@ def _validate_gpu_authorization_record(
         raise Phase8ExecutionError("GPU authorization does not contain explicit operator approval")
     if type(record.get("gpu_index")) is not int or record["gpu_index"] != 0:
         raise Phase8ExecutionError("GPU authorization is not bound to GPU index 0")
+    if record.get("authorization_mode") != "non_root_user":
+        raise Phase8ExecutionError("GPU authorization is not a non-root user authorization")
+    if type(record.get("authorized_uid")) is not int or record["authorized_uid"] < 0:
+        raise Phase8ExecutionError("GPU authorization has an invalid authorized user identity")
+    if hasattr(os, "geteuid") and record["authorized_uid"] != os.geteuid():
+        raise Phase8ExecutionError("GPU authorization is bound to a different user")
+    if record.get("authorized_group") != GPU_AUTHORIZATION_GROUP:
+        raise Phase8ExecutionError("GPU authorization group does not match the managed GPU group")
     operator_approval = record.get("operator_approval")
     if not isinstance(operator_approval, str) or not operator_approval.strip():
         raise Phase8ExecutionError("GPU authorization lacks an explicit operator approval record")
     for field, expected in required.items():
+        if field == "authorized_uid":
+            continue
         if record.get(field) != expected:
             raise Phase8ExecutionError(f"GPU authorization {field} does not match this evaluation")
 
@@ -315,7 +361,7 @@ def _authorize_gpu0_inference(
         raise Phase8ExecutionError("validation manifest evaluation-input digest is malformed")
     commit = _execution_provenance()["git_commit"]
     _validate_gpu_authorization_record(
-        _read_root_issued_authorization(Path(authorization_file)),
+        _read_user_issued_authorization(Path(authorization_file)),
         evaluation_commit=commit,
         manifest_sha256=hashlib.sha256(disk_manifest_bytes).hexdigest(),
         evaluation_inputs_sha256=evaluation_inputs_sha256,
@@ -1549,7 +1595,7 @@ def parse_args() -> argparse.Namespace:
         "--authorization-file",
         type=Path,
         default=None,
-        help="root-issued, read-only authorization artifact bound to this exact evaluation",
+        help="user-issued gpuusers authorization artifact bound to this exact evaluation",
     )
     parser.add_argument("--require-clean-git", action="store_true")
     parser.add_argument("--pair-limit", type=int, default=None, help="execute a prefix of the frozen pair schedule")

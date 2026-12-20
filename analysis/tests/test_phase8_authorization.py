@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import grp
 import json
 import os
+import stat
 
 import pytest
 
 from scripts import evaluate_phase8 as evaluator
+from scripts.issue_phase8_user_authorization import issue_authorization
 
 EVALUATION_COMMIT = "a" * 40
 MANIFEST_SHA256 = "b" * 64
@@ -21,6 +24,9 @@ def _authorization_record() -> dict:
         "evaluation_inputs_sha256": INPUTS_SHA256,
         "gpu_index": 0,
         "purpose": evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        "authorization_mode": "non_root_user",
+        "authorized_uid": os.geteuid() if hasattr(os, "geteuid") else 1000,
+        "authorized_group": evaluator.GPU_AUTHORIZATION_GROUP,
         "operator_approval": "Approved for the bound Phase 8 v3 inference run.",
     }
 
@@ -124,7 +130,7 @@ def test_repository_local_authorization_artifact_is_rejected(tmp_path, monkeypat
     artifact.write_text(json.dumps(_authorization_record()), encoding="utf-8")
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="outside the evaluation repository"):
-        evaluator._read_root_issued_authorization(artifact)
+        evaluator._read_user_issued_authorization(artifact)
 
 
 def test_unauthorized_gpu_host_check_reaches_no_cuda_probe(monkeypatch):
@@ -139,13 +145,70 @@ def test_unauthorized_gpu_host_check_reaches_no_cuda_probe(monkeypatch):
         )
 
 
-@pytest.mark.skipif(
-    os.name != "posix" or os.geteuid() != 0,
-    reason="root-owned authorization trust boundary requires a POSIX root-owned test environment",
-)
-def test_user_writable_parent_cannot_issue_authorization(tmp_path):
-    artifact = tmp_path / "authorization.json"
+@pytest.mark.skipif(os.name != "posix", reason="user authorization trust boundary requires POSIX")
+def test_user_writable_parent_cannot_issue_authorization(tmp_path, monkeypatch):
+    monkeypatch.setattr(grp, "getgrnam", lambda _name: type("Group", (), {"gr_gid": os.getgid()})())
+    monkeypatch.setattr(os, "getgroups", lambda: [os.getgid()])
+    parent = tmp_path / "user-writable-parent"
+    parent.mkdir(mode=0o777)
+    parent.chmod(0o777)
+    artifact = parent / "authorization.json"
     artifact.write_text(json.dumps(_authorization_record()), encoding="utf-8")
+    artifact.chmod(0o400)
 
-    with pytest.raises(evaluator.Phase8ExecutionError, match="root-owned and non-writable"):
-        evaluator._read_root_issued_authorization(artifact)
+    with pytest.raises(evaluator.Phase8ExecutionError, match="user-owned and non-writable"):
+        evaluator._read_user_issued_authorization(artifact)
+
+
+def test_user_authorization_reader_accepts_secure_user_owned_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(grp, "getgrnam", lambda _name: type("Group", (), {"gr_gid": os.getgid()})())
+    monkeypatch.setattr(os, "getgroups", lambda: [os.getgid()])
+    parent = tmp_path / "authorization-dir"
+    parent.mkdir(mode=0o700)
+    artifact = parent / "authorization.json"
+    artifact.write_text(json.dumps(_authorization_record()), encoding="utf-8")
+    artifact.chmod(0o400)
+
+    assert evaluator._read_user_issued_authorization(artifact) == _authorization_record()
+
+
+def test_non_root_authorization_requires_explicit_identity_binding():
+    record = _authorization_record()
+    record["authorized_uid"] = None
+    with pytest.raises(evaluator.Phase8ExecutionError, match="authorized user identity"):
+        _validate(record)
+
+
+def test_non_root_authorization_requires_gpuusers_group():
+    record = _authorization_record()
+    record["authorized_group"] = "users"
+    with pytest.raises(evaluator.Phase8ExecutionError, match="GPU authorization group"):
+        _validate(record)
+
+
+def test_non_root_authorization_rejects_different_uid():
+    record = _authorization_record()
+    record["authorized_uid"] = os.geteuid() + 1
+    with pytest.raises(evaluator.Phase8ExecutionError, match="different user"):
+        _validate(record)
+
+
+def test_user_authorization_issuer_creates_bound_0400_artifact(tmp_path, monkeypatch):
+    monkeypatch.setattr(grp, "getgrnam", lambda _name: type("Group", (), {"gr_gid": os.getgid()})())
+    monkeypatch.setattr(os, "getgroups", lambda: [os.getgid()])
+    monkeypatch.setattr(evaluator, "_git_status_clean", lambda: None)
+    monkeypatch.setattr(evaluator, "verify_manifest", lambda _manifest: None)
+    manifest_bytes = json.dumps({"evaluation_inputs": {"sha256": INPUTS_SHA256}}, separators=(",", ":")).encode()
+    monkeypatch.setattr(evaluator, "secure_read_optional_bytes_beneath", lambda *_a, **_k: manifest_bytes)
+    monkeypatch.setattr(evaluator, "_execution_provenance", lambda: {"git_commit": EVALUATION_COMMIT})
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path / "repo")
+    evaluator.REPO_ROOT.mkdir()
+    destination = tmp_path / "auth" / "authorization.json"
+    path = issue_authorization(
+        destination,
+        purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
+        operator_approval="approved by authorized operator",
+    )
+    assert path == destination
+    assert stat.S_IMODE(path.stat().st_mode) == 0o400
+    assert json.loads(path.read_text())["authorized_uid"] == os.geteuid()

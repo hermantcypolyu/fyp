@@ -71,6 +71,7 @@ PROVENANCE_SOURCE_PATHS = (
     "scripts/evaluate_phase8.py",
     "scripts/phase8_cpu_preflight.py",
     "scripts/phase8_gpu0_smoke.py",
+    "scripts/issue_phase8_user_authorization.py",
     "scripts/verify_swe_gym_pilot.py",
     "training/vllm_adapter.py",
     "uv.lock",
