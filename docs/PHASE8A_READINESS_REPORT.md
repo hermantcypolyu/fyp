@@ -22,9 +22,9 @@ artifacts remain unchanged and are not admissible as v3 evidence.
   in the frozen 25 selected train-task trees and 32 explicitly selected runtime
   files, including `scripts/phase8_gpu0_smoke.py`.
 - Evaluation-input digest:
-  `f0464aa875e6310c53fc948cf6d190306fbd8e67085514ba2ef0d814732f506a`
+  `a46fe66f818d6398679193031efc994fbbe8708b59fed9ef771cfab310e57f7d`
 - Validation manifest SHA-256:
-  `97a1e66bd3c3aeb24b53b04edc53e994647045abbe55703d16cd9c0f674d83ac`
+  `57d0b509e04f3f207918e8eb6c77a5dbca5ba8158c1d67b06f7430167c3fbc51`
 - Context-policy SHA-256:
   `2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9`
 - Phase 7 adapter checkpoint SHA-256:
@@ -92,22 +92,15 @@ current manifest; this report grants none.
 
 ## CPU verification
 
-The previous remediation report recorded **115 passing CPU tests**. That is a
-reported historical result, not an independently rerun result for the audited
-baseline. After the authorization and snapshot-consistency changes, the
-following CPU-only suites were run in this workspace:
-
-- Phase 8 authorization, execution, evaluation, input-provenance, and context
-  budget tests, plus native vLLM adapter CPU tests: **131 passed**.
-- Ruff lint and formatting checks: passed.
-- Manifest generation and CPU preflight verification: passed.
-- Held-out seal verification: passed through preflight; held-out task contents
-  were not opened.
-- `git diff --check`: passed.
-- Preflight verification was run without `--require-clean-git` because this
-  remediation is intentionally uncommitted. The evaluator's authorization
-  boundary independently requires a clean checkout; the documented
-  `--require-clean-git` command is for the post-commit check.
+The prior execution report recorded **131 passing CPU tests**, Ruff success,
+and a passing preflight. Those results remain attributed to that execution
+report. In this source-only packaging environment, the focused Phase 8 CPU
+suite was independently run and produced **82 passed, 1 skipped**. The skipped
+test requires a root-owned POSIX authorization filesystem. Ruff and formatting
+checks passed, and `git diff --check` passed. The complete repository suite and
+manifest preflight were not independently certified here because historical
+evidence and the Phase 7 checkpoint/model artifacts are absent from this
+source-only checkout. No unexecuted check is represented as passed.
 
 The Phase 8 v2 artifacts were checksum-checked and remain unchanged:
 

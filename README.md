@@ -105,6 +105,40 @@ Run `make help` for every target.
 
 ## Reproducibility & Handoff
 
+### Phase 8 v3 CPU and GPU smoke workflow
+
+The repository includes the frozen train-only Phase 8 v3 evaluator,
+CPU provenance preflight, regression tests, and a bounded GPU 0 compatibility
+smoke harness at `scripts/phase8_gpu0_smoke.py`.
+
+CPU-only verification does not load a model or access held-out task contents.
+From a clean checkout, run:
+
+```bash
+uv sync --extra dev
+CUDA_VISIBLE_DEVICES='' uv run pytest -q
+CUDA_VISIBLE_DEVICES='' uv run ruff check .
+CUDA_VISIBLE_DEVICES='' uv run ruff format --check .
+CUDA_VISIBLE_DEVICES='' uv run python scripts/phase8_cpu_preflight.py --verify --require-clean-git
+```
+
+GPU compatibility is still a separate, authorized step. The smoke harness
+does not run coding tasks, training, or the full Phase 8 evaluator. It requires
+an external root-issued artifact bound to the exact commit, manifest digest,
+evaluation-input digest, GPU 0, and the purpose `phase8_v3_gpu_smoke`.
+The caller must select GPU 0 explicitly and must not rely on the harness to
+override device selection:
+
+```bash
+timeout --signal=TERM --kill-after=30s 600s \
+  env CUDA_VISIBLE_DEVICES=0 uv run python scripts/phase8_gpu0_smoke.py \
+  --authorization-file /root/phase8/authorization.json
+```
+
+Do not create an authorization artifact in the repository. Do not run the
+full evaluator with a smoke-purpose artifact. The smoke result is runtime
+compatibility evidence only and is not Phase 8 evaluation evidence.
+
 This project is organized to be reproducible and portable so you (or another developer) can continue development on another machine.
 
 - **Python version:** 3.12+ is required. Use the same Python version on other machines for best compatibility.

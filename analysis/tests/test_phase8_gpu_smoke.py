@@ -45,6 +45,7 @@ class FakeAdapter:
     def __init__(self, arm, prompt_ids):
         self.arm = arm
         self.prompt_ids = prompt_ids
+        self._lora_request = object() if arm == "phase7_lora_3b" else None
 
     def create_chat_completion(self, **kwargs):
         assert kwargs["temperature"] == 0.0
@@ -68,6 +69,8 @@ def test_smoke_harness_uses_two_arm_repeated_generations_without_rollouts(monkey
     prompt_ids = (10, 11, 12)
 
     monkeypatch.setitem(sys.modules, "torch", FakeTorch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(evaluator, "MANIFEST_PATH", tmp_path / "manifest.json")
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(evaluator, "_authorize_gpu0_inference", lambda *_a, **_k: None)
@@ -106,6 +109,8 @@ def test_smoke_harness_uses_two_arm_repeated_generations_without_rollouts(monkey
     assert result["heldout_accessed"] is False
     assert set(result["arms"]) == {"base_3b", "phase7_lora_3b"}
     assert all(arm["repeat_equal"] for arm in result["arms"].values())
+    assert result["arms"]["base_3b"]["routing"] == "base"
+    assert result["arms"]["phase7_lora_3b"]["routing"] == "lora"
 
 
 def test_smoke_cli_requires_authorization_argument(monkeypatch):

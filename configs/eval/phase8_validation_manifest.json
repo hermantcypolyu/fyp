@@ -35,7 +35,7 @@
       "scripts/collect_baseline_rollouts.py": "9fd5d7aad146bec947f0cc676640446f1d98a21c395e1e7ade84ae016ddeb22e",
       "scripts/evaluate_phase8.py": "6af6006c465a8b67a73ac125f3169776e2b18a48ef50a5085982aeed9419f6f8",
       "scripts/phase8_cpu_preflight.py": "a0e9fb6af9163c43816124659d3e10eec62c545918ea7df82417dd099072c1e0",
-      "scripts/phase8_gpu0_smoke.py": "08192461b7eabe063eca7288183899aac4cb385366b2302d252fc1fa95669876",
+      "scripts/phase8_gpu0_smoke.py": "74671a1eb2fc07b2853941ee689126f0d1cfff24c7ec7ef4647e723cef63cae0",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
       "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
@@ -367,12 +367,12 @@
       "scripts/collect_baseline_rollouts.py": "9fd5d7aad146bec947f0cc676640446f1d98a21c395e1e7ade84ae016ddeb22e",
       "scripts/evaluate_phase8.py": "6af6006c465a8b67a73ac125f3169776e2b18a48ef50a5085982aeed9419f6f8",
       "scripts/phase8_cpu_preflight.py": "a0e9fb6af9163c43816124659d3e10eec62c545918ea7df82417dd099072c1e0",
-      "scripts/phase8_gpu0_smoke.py": "08192461b7eabe063eca7288183899aac4cb385366b2302d252fc1fa95669876",
+      "scripts/phase8_gpu0_smoke.py": "74671a1eb2fc07b2853941ee689126f0d1cfff24c7ec7ef4647e723cef63cae0",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
       "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
     },
-    "sha256": "f0464aa875e6310c53fc948cf6d190306fbd8e67085514ba2ef0d814732f506a"
+    "sha256": "29d72e33cfccb2403bad48e22dff2333311d74e5cb1eadce24ac2b3c8344a434"
   },
   "benchmark_train_allowlist_sha256": "fec0445bf806f7d642a0f40228098d9bdb29891e897867121c755caff975365e",
   "base_model": {

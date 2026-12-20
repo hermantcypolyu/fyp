@@ -24,6 +24,9 @@ class Phase8SmokeError(RuntimeError):
     pass
 
 
+REQUEST_TIMEOUT_SECONDS = 600
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -40,9 +43,21 @@ def run_smoke(
 ) -> dict[str, Any]:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
+        raise Phase8SmokeError("CUDA_VISIBLE_DEVICES must be set to '0' by the caller")
 
-    manifest = json.loads(evaluator.MANIFEST_PATH.read_text(encoding="utf-8"))
+    manifest_bytes = evaluator.secure_read_optional_bytes_beneath(
+        evaluator.MANIFEST_PATH,
+        root=evaluator.REPO_ROOT,
+    )
+    if manifest_bytes is None:
+        raise Phase8SmokeError("validation manifest is missing")
+    try:
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Phase8SmokeError("validation manifest is invalid JSON") from exc
+    if not isinstance(manifest, dict):
+        raise Phase8SmokeError("validation manifest must be a JSON object")
     evaluator._authorize_gpu0_inference(
         authorization_file,
         manifest,
@@ -58,20 +73,21 @@ def run_smoke(
     import torch
 
     tokenizer, _cfg = evaluator._load_tokenizer_and_config(manifest, evaluator.RUN_ID)
-    engine, sampling_type, lora_request = evaluator._load_engine(
-        manifest,
-        paths,
-        authorization_file=authorization_file,
-        required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
-    )
-    messages = [{"role": "user", "content": "Reply with exactly OK."}]
-    _rendered, prompt_ids = render_chat_prompt(messages, tokenizer)
-    if not prompt_ids:
-        raise Phase8SmokeError("synthetic prompt rendered to no token IDs")
-    prompt_sha = prompt_hash(prompt_ids)
-
-    arms: dict[str, dict[str, Any]] = {}
+    engine = None
     try:
+        engine, sampling_type, lora_request = evaluator._load_engine(
+            manifest,
+            paths,
+            authorization_file=authorization_file,
+            required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
+        )
+        messages = [{"role": "user", "content": "Reply with exactly OK."}]
+        _rendered, prompt_ids = render_chat_prompt(messages, tokenizer)
+        if not prompt_ids:
+            raise Phase8SmokeError("synthetic prompt rendered to no token IDs")
+        prompt_sha = prompt_hash(prompt_ids)
+
+        arms: dict[str, dict[str, Any]] = {}
         for arm in ("base_3b", "phase7_lora_3b"):
             adapter = evaluator._make_adapter(
                 engine,
@@ -80,6 +96,11 @@ def run_smoke(
                 lora_request,
                 torch,
             )
+            has_lora_request = getattr(adapter, "_lora_request", None) is not None
+            if arm == "base_3b" and has_lora_request:
+                raise Phase8SmokeError("base arm unexpectedly received a LoRA request")
+            if arm == "phase7_lora_3b" and not has_lora_request:
+                raise Phase8SmokeError("LoRA arm did not receive a LoRA request")
             generations: list[list[int]] = []
             for _repeat in range(2):
                 response = adapter.create_chat_completion(
@@ -90,7 +111,7 @@ def run_smoke(
                     max_tokens=8,
                     seed=42,
                     prompt_token_ids=list(prompt_ids),
-                    timeout=600,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
                 )
                 request_output = response.request_output
                 returned_prompt_ids = getattr(request_output, "prompt_token_ids", None)
@@ -112,10 +133,11 @@ def run_smoke(
                 "generated_token_ids_sha256": hashlib.sha256(
                     json.dumps(generations[0], separators=(",", ":")).encode("utf-8")
                 ).hexdigest(),
-                "routing": "base" if arm == "base_3b" else "lora",
+                "routing": "lora" if has_lora_request else "base",
             }
     finally:
-        del engine
+        if engine is not None:
+            del engine
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

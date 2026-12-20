@@ -139,7 +139,10 @@ def test_unauthorized_gpu_host_check_reaches_no_cuda_probe(monkeypatch):
         )
 
 
-@pytest.mark.skipif(os.name != "posix", reason="root-owned authorization trust boundary is POSIX-specific")
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() != 0,
+    reason="root-owned authorization trust boundary requires a POSIX root-owned test environment",
+)
 def test_user_writable_parent_cannot_issue_authorization(tmp_path):
     artifact = tmp_path / "authorization.json"
     artifact.write_text(json.dumps(_authorization_record()), encoding="utf-8")
