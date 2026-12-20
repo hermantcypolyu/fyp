@@ -9,18 +9,22 @@ artifacts remain unchanged and are not admissible as v3 evidence.
 
 ## Audit baseline and manifest identity
 
-- Audited remediation baseline: `ed6af13cf1a837a221750346565b843c9e831819`
+- Historical audited authorization remediation baseline:
+  `ed6af13cf1a837a221750346565b843c9e831819`
+- Current smoke-remediation implementation base:
+  `9c4d0196093187355f5caf6ffbb631ebafaf0ba6`
 - Branch: `phase7-gpu-validation`
 - Manifest provenance scheme: `phase8_source_files_sha256_v2`; it hashes the
   explicit implementation source list and records the audited base commit.
   The manifest itself is excluded to avoid circular hashing.
 - Evaluation-input scheme: `phase8_task_trees_and_runtime_files_sha256_v1`.
-  The final manifest binds 263 file hashes: 232 files in the frozen 25 selected
-  train-task trees and 31 explicitly selected runtime files.
+  The synchronized smoke-remediation manifest binds 264 file hashes: 232 files
+  in the frozen 25 selected train-task trees and 32 explicitly selected runtime
+  files, including `scripts/phase8_gpu0_smoke.py`.
 - Evaluation-input digest:
-  `0bb7e6490e168631c56be7252298cb2f4dbc6d105f71218db5ac11ce4cc1f7dc`
+  `f0464aa875e6310c53fc948cf6d190306fbd8e67085514ba2ef0d814732f506a`
 - Validation manifest SHA-256:
-  `e6038886346064ab68b973522945786ce95d260b3d04c56699fb459328dbb6d3`
+  `97a1e66bd3c3aeb24b53b04edc53e994647045abbe55703d16cd9c0f674d83ac`
 - Context-policy SHA-256:
   `2745852b6d9e45d50641de572c35d863e32c671d8b4a2c74d9140949d631dba9`
 - Phase 7 adapter checkpoint SHA-256:
@@ -57,8 +61,15 @@ inference/model dispatch. The artifact must bind:
 - The exact validation-manifest SHA-256.
 - The manifest's evaluation-input digest.
 - GPU index `0`.
-- Purpose `phase8_v3_inference`.
+- Purpose `phase8_v3_gpu_smoke` or `phase8_v3_inference`, with exact
+  purpose enforced per execution path.
 - An explicit non-empty `operator_approval` record.
+
+Purpose separation is fail-closed: `phase8_v3_gpu_smoke` authorizes only
+`scripts/phase8_gpu0_smoke.py`; `phase8_v3_inference` is required by the full
+Phase 8 evaluator. Smoke authorization cannot authorize
+`run_evaluation()` or `_load_engine()` with its default full-evaluation scope,
+and full-inference authorization cannot authorize the smoke harness.
 
 The artifact is a UTF-8 JSON object, at most 64 KiB, installed outside the
 repository as a root-owned, read-only regular file with one link. Every parent

@@ -20,7 +20,7 @@ def _authorization_record() -> dict:
         "validation_manifest_sha256": MANIFEST_SHA256,
         "evaluation_inputs_sha256": INPUTS_SHA256,
         "gpu_index": 0,
-        "purpose": evaluator.GPU_AUTHORIZATION_PURPOSE,
+        "purpose": evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
         "operator_approval": "Approved for the bound Phase 8 v3 inference run.",
     }
 
@@ -31,11 +31,43 @@ def _validate(record: dict) -> None:
         evaluation_commit=EVALUATION_COMMIT,
         manifest_sha256=MANIFEST_SHA256,
         evaluation_inputs_sha256=INPUTS_SHA256,
+        required_purpose=evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
     )
 
 
 def test_authorization_record_accepts_exact_operator_approved_binding():
     _validate(_authorization_record())
+
+
+def test_smoke_authorization_accepts_only_smoke_scope():
+    record = _authorization_record()
+    record["purpose"] = evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE
+    evaluator._validate_gpu_authorization_record(
+        record,
+        evaluation_commit=EVALUATION_COMMIT,
+        manifest_sha256=MANIFEST_SHA256,
+        evaluation_inputs_sha256=INPUTS_SHA256,
+        required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
+    )
+
+
+def test_smoke_authorization_is_rejected_by_full_evaluator():
+    record = _authorization_record()
+    record["purpose"] = evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE
+    with pytest.raises(evaluator.Phase8ExecutionError, match="purpose"):
+        _validate(record)
+
+
+def test_full_evaluation_authorization_is_rejected_by_smoke_scope():
+    record = _authorization_record()
+    with pytest.raises(evaluator.Phase8ExecutionError, match="purpose"):
+        evaluator._validate_gpu_authorization_record(
+            record,
+            evaluation_commit=EVALUATION_COMMIT,
+            manifest_sha256=MANIFEST_SHA256,
+            evaluation_inputs_sha256=INPUTS_SHA256,
+            required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
+        )
 
 
 @pytest.mark.parametrize(
@@ -93,6 +125,18 @@ def test_repository_local_authorization_artifact_is_rejected(tmp_path, monkeypat
 
     with pytest.raises(evaluator.Phase8ExecutionError, match="outside the evaluation repository"):
         evaluator._read_root_issued_authorization(artifact)
+
+
+def test_unauthorized_gpu_host_check_reaches_no_cuda_probe(monkeypatch):
+    def forbidden_cuda_probe():
+        pytest.fail("CUDA/PyTorch probe reached before authorization")
+
+    monkeypatch.setattr(evaluator, "torch_available", forbidden_cuda_probe)
+    with pytest.raises(evaluator.Phase8ExecutionError, match="external authorization"):
+        evaluator._check_host_preconditions(
+            authorization_file=None,
+            required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
+        )
 
 
 @pytest.mark.skipif(os.name != "posix", reason="root-owned authorization trust boundary is POSIX-specific")

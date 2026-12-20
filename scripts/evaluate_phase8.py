@@ -71,7 +71,9 @@ RUN_ID = PHASE8_RUN_ID
 CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
 CHECKPOINT_ID_LORA = "phase7-one-step-lora"
 GPU_AUTHORIZATION_SCHEMA = "phase8_gpu_authorization_v1"
-GPU_AUTHORIZATION_PURPOSE = "phase8_v3_inference"
+GPU_SMOKE_AUTHORIZATION_PURPOSE = "phase8_v3_gpu_smoke"
+GPU_INFERENCE_AUTHORIZATION_PURPOSE = "phase8_v3_inference"
+GPU_AUTHORIZATION_PURPOSE = GPU_INFERENCE_AUTHORIZATION_PURPOSE
 
 
 class Phase8ExecutionError(RuntimeError):
@@ -253,7 +255,13 @@ def _validate_gpu_authorization_record(
     evaluation_commit: str,
     manifest_sha256: str,
     evaluation_inputs_sha256: str,
+    required_purpose: str,
 ) -> None:
+    if required_purpose not in {
+        GPU_SMOKE_AUTHORIZATION_PURPOSE,
+        GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+    }:
+        raise Phase8ExecutionError("GPU authorization requested for an unsupported purpose")
     required = {
         "schema": GPU_AUTHORIZATION_SCHEMA,
         "approved": True,
@@ -261,7 +269,7 @@ def _validate_gpu_authorization_record(
         "validation_manifest_sha256": manifest_sha256,
         "evaluation_inputs_sha256": evaluation_inputs_sha256,
         "gpu_index": 0,
-        "purpose": GPU_AUTHORIZATION_PURPOSE,
+        "purpose": required_purpose,
     }
     if not isinstance(record, dict) or set(record) != {*required, "operator_approval"}:
         raise Phase8ExecutionError("GPU authorization fields are missing, extra, or malformed")
@@ -277,10 +285,15 @@ def _validate_gpu_authorization_record(
             raise Phase8ExecutionError(f"GPU authorization {field} does not match this evaluation")
 
 
-def _authorize_gpu0_inference(authorization_file: Path | None, manifest: dict[str, Any]) -> None:
+def _authorize_gpu0_inference(
+    authorization_file: Path | None,
+    manifest: dict[str, Any],
+    *,
+    required_purpose: str = GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+) -> None:
     if authorization_file is None:
         raise Phase8ExecutionError(
-            "GPU inference requires an externally issued authorization file; --execute-inference is not approval"
+            "GPU execution requires an externally issued authorization file; the purpose-specific CLI flag is not approval"
         )
     try:
         verify_manifest(manifest)
@@ -306,6 +319,7 @@ def _authorize_gpu0_inference(authorization_file: Path | None, manifest: dict[st
         evaluation_commit=commit,
         manifest_sha256=hashlib.sha256(disk_manifest_bytes).hexdigest(),
         evaluation_inputs_sha256=evaluation_inputs_sha256,
+        required_purpose=required_purpose,
     )
 
 
@@ -348,21 +362,43 @@ def _is_denied_heldout_path(path_value: str | bytes | os.PathLike[str]) -> bool:
     return resolved_path == resolved_heldout or resolved_heldout in resolved_path.parents
 
 
-def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
-    if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
-        raise Phase8ExecutionError("execution requires CUDA_VISIBLE_DEVICES=0 exactly")
-    if not torch_available():
-        raise Phase8ExecutionError("PyTorch is required in the serving environment")
-    import torch
-
-    if torch.cuda.device_count() != 1:
-        raise Phase8ExecutionError(
-            f"expected exactly one visible CUDA device (physical GPU 0), found {torch.cuda.device_count()}"
+def _check_host_preconditions(
+    *,
+    authorization_file: Path | None = None,
+    required_purpose: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if required_purpose is not None:
+        if authorization_file is None:
+            raise Phase8ExecutionError("GPU host checks require purpose-specific external authorization")
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        _authorize_gpu0_inference(
+            authorization_file,
+            manifest,
+            required_purpose=required_purpose,
         )
-    if not torch.cuda.is_available():
-        raise Phase8ExecutionError("CUDA is unavailable; refusing model initialization")
-    if torch.cuda.current_device() != 0:
-        raise Phase8ExecutionError("visible CUDA device index is not 0")
+        if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
+            raise Phase8ExecutionError("authorized execution requires CUDA_VISIBLE_DEVICES=0 exactly")
+        if not torch_available():
+            raise Phase8ExecutionError("PyTorch is required at the authorized GPU execution boundary")
+        import torch
+
+        if torch.cuda.device_count() != 1:
+            raise Phase8ExecutionError(
+                f"expected exactly one visible CUDA device (physical GPU 0), found {torch.cuda.device_count()}"
+            )
+        if not torch.cuda.is_available():
+            raise Phase8ExecutionError("CUDA is unavailable; refusing model initialization")
+        if torch.cuda.current_device() != 0:
+            raise Phase8ExecutionError("visible CUDA device index is not 0")
+        if hasattr(torch.cuda, "mem_get_info"):
+            free_bytes, total_bytes = torch.cuda.mem_get_info()
+            if free_bytes < 20 * 1024**3:
+                raise Phase8ExecutionError(
+                    f"GPU 0 has less than 20 GiB free ({free_bytes // (1024**3)} GiB free of {total_bytes // (1024**3)} GiB)"
+                )
+    else:
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
     from importlib.metadata import PackageNotFoundError, version
 
     try:
@@ -372,7 +408,6 @@ def _check_host_preconditions() -> tuple[dict[str, Any], dict[str, Any]]:
     if installed_vllm != VLLM_VERSION:
         raise Phase8ExecutionError(f"Phase 8 requires vLLM {VLLM_VERSION}, found {installed_vllm}")
 
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     verify_manifest(manifest)
     heldout_seal_ok()
     _git_status_clean()
@@ -536,8 +571,13 @@ def _load_engine(
     paths: dict[str, Path],
     *,
     authorization_file: Path | None,
+    required_purpose: str = GPU_INFERENCE_AUTHORIZATION_PURPOSE,
 ) -> tuple[Any, Any, Any]:
-    _authorize_gpu0_inference(authorization_file, manifest)
+    _authorize_gpu0_inference(
+        authorization_file,
+        manifest,
+        required_purpose=required_purpose,
+    )
     if os.environ.get("CUDA_VISIBLE_DEVICES") != "0":
         raise Phase8ExecutionError("authorized inference still requires CUDA_VISIBLE_DEVICES=0 exactly")
     if not torch_available():
@@ -1135,7 +1175,7 @@ def run_evaluation(
     run_id = validate_run_id(run_id)
     if not resume and authorization_file is None:
         raise Phase8ExecutionError(
-            "GPU inference requires an externally issued authorization file; --execute-inference is not approval"
+            "GPU inference requires an externally issued authorization file for inference; smoke authorization is not sufficient"
         )
     if (
         manifest.get("manifest_kind") != "phase8_train_only_validation_v3"
@@ -1148,7 +1188,11 @@ def run_evaluation(
     except Phase8ProtocolError as exc:
         raise Phase8ExecutionError(f"validation manifest or evaluation inputs are invalid: {exc}") from exc
     if not resume:
-        _authorize_gpu0_inference(authorization_file, manifest)
+        _authorize_gpu0_inference(
+            authorization_file,
+            manifest,
+            required_purpose=GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        )
     context_policy = manifest.get("context_policy")
     if (
         not isinstance(context_policy, dict)
@@ -1255,7 +1299,11 @@ def run_evaluation(
     ]
     task_ids = sorted({str(entry["task_id"]) for entry in missing_schedule})
     if task_ids:
-        _authorize_gpu0_inference(authorization_file, manifest)
+        _authorize_gpu0_inference(
+            authorization_file,
+            manifest,
+            required_purpose=GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        )
         from envs.coding_env.session import find_task
 
         # Resolve all selected train tasks and tokenizer data before loading the model.
@@ -1533,8 +1581,18 @@ def main() -> int:
             raise Phase8ExecutionError("validation manifest is not valid UTF-8 JSON") from exc
         if not isinstance(authorization_manifest, dict):
             raise Phase8ExecutionError("validation manifest must be a JSON object")
-        _authorize_gpu0_inference(args.authorization_file, authorization_manifest)
-    manifest, _paths = _check_host_preconditions()
+        _authorize_gpu0_inference(
+            args.authorization_file,
+            authorization_manifest,
+            required_purpose=GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        )
+    if args.execute_inference:
+        manifest, _paths = _check_host_preconditions(
+            authorization_file=args.authorization_file,
+            required_purpose=GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        )
+    else:
+        manifest, _paths = _check_host_preconditions()
     if args.preflight_only:
         print(
             json.dumps(
