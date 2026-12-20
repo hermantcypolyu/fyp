@@ -27,6 +27,7 @@ from analysis.context_budget import (
     CompactionPolicy,
     ContextBudget,
     Probe,
+    PromptRendererError,
     TokenizerUnavailableError,
     compact_messages,
     infrastructure_failure,
@@ -442,6 +443,72 @@ def test_structured_compaction_records_are_deterministic() -> None:
     assert first.structured_records == second.structured_records
     assert first.original_prompt_sha256 == second.original_prompt_sha256
     assert first.compacted_prompt_sha256 == second.compacted_prompt_sha256
+
+
+def test_structured_compaction_can_revalidate_its_clipped_tool_outputs() -> None:
+    tokenizer = CharacterTokenizer()
+    full_messages, evidence = _structured_tool_history(11, large_arguments=False)
+    for sequence, message in enumerate(m for m in full_messages if m.get("role") == "tool"):
+        output = f"result-{sequence} " + ("source " * 700)
+        message["content"] = output
+        evidence[sequence]["output"] = output
+    original_evidence = json.loads(json.dumps(evidence))
+    policy = CompactionPolicy(
+        structured_tool_history=True,
+        observation_char_cap=2000,
+        min_char_cap=200,
+        keep_recent_tool_pairs=4,
+    )
+    budget = ContextBudget(max_model_len=6000, reserved_completion_tokens=1000, safety_margin_tokens=64)
+
+    first = compact_messages(
+        full_messages[:16],
+        policy=policy,
+        tokenizer=tokenizer,
+        budget=budget,
+        tool_evidence=evidence[:7],
+    )
+    assert first.within_budget
+    assert [call["sequence"] for record in first.structured_records for call in record["calls"]] == [0, 1, 2]
+
+    next_messages = first.messages + full_messages[16:]
+    second = compact_messages(
+        next_messages,
+        policy=policy,
+        tokenizer=tokenizer,
+        budget=budget,
+        tool_evidence=evidence,
+    )
+
+    assert first.within_budget and second.within_budget
+    assert evidence == original_evidence
+    assert [message["tool_call_id"] for message in second.messages if message.get("role") == "tool"] == [
+        f"call-{sequence}" for sequence in range(7, 11)
+    ]
+    assert any("_phase8_compacted_tool_output_evidence" in message for message in second.messages)
+
+    without_internal_metadata = [
+        {key: value for key, value in message.items() if key != "_phase8_compacted_tool_output_evidence"}
+        for message in second.messages
+    ]
+    assert render_chat_prompt(second.messages, tokenizer) == render_chat_prompt(without_internal_metadata, tokenizer)
+
+
+def test_structured_compaction_rejects_tampered_clipped_output() -> None:
+    tokenizer = CharacterTokenizer()
+    messages, evidence = _structured_tool_history(4, large_arguments=False)
+    for sequence, message in enumerate(m for m in messages if m.get("role") == "tool"):
+        output = f"result-{sequence} " + ("source " * 80)
+        message["content"] = output
+        evidence[sequence]["output"] = output
+    policy = CompactionPolicy(structured_tool_history=True, keep_recent_tool_pairs=4)
+    budget = ContextBudget(max_model_len=2600, reserved_completion_tokens=1000, safety_margin_tokens=64)
+    first = compact_messages(messages, policy=policy, tokenizer=tokenizer, budget=budget, tool_evidence=evidence)
+    clipped_reply = next(message for message in first.messages if message.get("role") == "tool")
+    clipped_reply["content"] += "tampered"
+
+    with pytest.raises(PromptRendererError, match="compacted tool-output"):
+        compact_messages(first.messages, policy=policy, tokenizer=tokenizer, budget=budget, tool_evidence=evidence)
 
 
 def test_structured_compaction_caps_recent_observations_without_orphaning_calls() -> None:

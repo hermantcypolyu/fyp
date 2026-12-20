@@ -67,6 +67,7 @@ INFRA_ERROR_TOKENIZER_MISSING = "tokenizer_unavailable"
 #: message; 64 covers the longest prompts this harness builds with a wide margin.
 DEFAULT_SAFETY_MARGIN_TOKENS = 64
 PHASE8_STRUCTURED_CONTEXT_VERSION = "phase8_structured_context_v1"
+_COMPACTED_TOOL_OUTPUT_EVIDENCE_KEY = "_phase8_compacted_tool_output_evidence"
 
 #: Completion space reserved for the model's next reply. Mirrors the sampling config.
 DEFAULT_RESERVED_COMPLETION_TOKENS = 1024
@@ -431,6 +432,48 @@ def _sha256_json(value: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _compacted_tool_output_evidence(
+    reply: dict[str, Any],
+    evidence_output: str,
+) -> dict[str, Any] | None:
+    output = reply.get("content") or ""
+    marker = reply.get(_COMPACTED_TOOL_OUTPUT_EVIDENCE_KEY)
+    if output == evidence_output:
+        if marker is not None:
+            raise PromptRendererError("private compacted tool-output evidence is inconsistent")
+        return None
+    if (
+        not isinstance(output, str)
+        or not isinstance(marker, dict)
+        or set(marker)
+        != {
+            "mode",
+            "limit",
+            "source_sha256",
+            "rendered_sha256",
+        }
+    ):
+        raise PromptRendererError("tool-call messages do not match their private evidence")
+    mode = marker.get("mode")
+    limit = marker.get("limit")
+    source_sha = _sha256_text(evidence_output)
+    if marker.get("source_sha256") != source_sha or marker.get("rendered_sha256") != _sha256_text(output):
+        raise PromptRendererError("private compacted tool-output evidence is inconsistent")
+    if mode == "prefix" and isinstance(limit, int) and not isinstance(limit, bool) and 0 < limit < len(evidence_output):
+        expected = f"{evidence_output[:limit]}\n[... {len(evidence_output) - limit} chars elided ...]"
+    elif mode == "elided" and limit is None:
+        expected = f"[tool output elided; chars={len(evidence_output)}; sha256={source_sha}]"
+    else:
+        raise PromptRendererError("private compacted tool-output evidence is malformed")
+    if output != expected:
+        raise PromptRendererError("private compacted tool-output does not match its source evidence")
+    return marker
+
+
 def _structured_tool_groups(
     messages: Sequence[dict[str, Any]],
     tool_evidence: Sequence[dict[str, Any]],
@@ -493,12 +536,11 @@ def _structured_tool_groups(
             status = evidence.get("status")
             if status not in {"ok", "error"}:
                 raise PromptRendererError("private tool evidence has an invalid status")
-            output = reply.get("content") or ""
-            if (
-                evidence.get("tool") != fn["name"]
-                or evidence.get("arguments") != args
-                or evidence.get("output") != output
-            ):
+            evidence_output = evidence.get("output")
+            if not isinstance(evidence_output, str):
+                raise PromptRendererError("private tool evidence has a malformed output")
+            compacted_output_evidence = _compacted_tool_output_evidence(reply, evidence_output)
+            if evidence.get("tool") != fn["name"] or evidence.get("arguments") != args:
                 raise PromptRendererError("tool-call messages do not match their private evidence")
             state_sha = evidence.get("workspace_state_sha256")
             sequence = evidence.get("sequence")
@@ -519,8 +561,13 @@ def _structured_tool_groups(
                     "tool": fn["name"],
                     "status": status,
                     "arguments_sha256": _sha256_json(args),
-                    "output_sha256": hashlib.sha256(output.encode("utf-8")).hexdigest(),
+                    "output_sha256": _sha256_text(evidence_output),
                     "workspace_state_sha256": state_sha,
+                    **(
+                        {"prompt_output_sha256": compacted_output_evidence["rendered_sha256"]}
+                        if compacted_output_evidence is not None
+                        else {}
+                    ),
                 }
             )
         pair_record = {
@@ -558,6 +605,7 @@ def _compact_structured_messages(
         )
 
     groups = _structured_tool_groups(original, tool_evidence)
+    evidence_by_id = {evidence["call_id"]: evidence for evidence in tool_evidence}
     recent_start = max(0, len(groups) - policy.keep_recent_tool_pairs)
     compacted_group_starts = {start: (end, record) for start, end, record in groups}
     compacted_indices = {index for start, end, _record in groups[:recent_start] for index in range(start, end)}
@@ -618,11 +666,38 @@ def _compact_structured_messages(
                 rebuilt.append(clipped)
                 continue
             if message.get("role") == "tool":
-                if elide_prose and text:
-                    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-                    clipped["content"] = f"[tool output elided; chars={len(text)}; sha256={digest}]"
-                elif len(text) > cap:
-                    clipped["content"] = _clip(text, cap) + f"\n[... {len(text) - cap} chars elided ...]"
+                evidence = evidence_by_id[message["tool_call_id"]]
+                source_output = evidence["output"]
+                prior_marker = message.get(_COMPACTED_TOOL_OUTPUT_EVIDENCE_KEY)
+                if elide_prose and source_output:
+                    source_sha = _sha256_text(source_output)
+                    clipped["content"] = f"[tool output elided; chars={len(source_output)}; sha256={source_sha}]"
+                    clipped[_COMPACTED_TOOL_OUTPUT_EVIDENCE_KEY] = {
+                        "mode": "elided",
+                        "limit": None,
+                        "source_sha256": source_sha,
+                        "rendered_sha256": _sha256_text(clipped["content"]),
+                    }
+                elif prior_marker is not None and prior_marker["mode"] == "elided":
+                    clipped["content"] = message["content"]
+                else:
+                    effective_cap = cap
+                    if prior_marker is not None:
+                        effective_cap = min(effective_cap, prior_marker["limit"])
+                    if len(source_output) > effective_cap:
+                        clipped["content"] = (
+                            _clip(source_output, effective_cap)
+                            + f"\n[... {len(source_output) - effective_cap} chars elided ...]"
+                        )
+                        clipped[_COMPACTED_TOOL_OUTPUT_EVIDENCE_KEY] = {
+                            "mode": "prefix",
+                            "limit": effective_cap,
+                            "source_sha256": _sha256_text(source_output),
+                            "rendered_sha256": _sha256_text(clipped["content"]),
+                        }
+                    else:
+                        clipped["content"] = source_output
+                        clipped.pop(_COMPACTED_TOOL_OUTPUT_EVIDENCE_KEY, None)
                 rebuilt.append(clipped)
                 continue
             if message.get("role") in {"assistant", "user"} and text:

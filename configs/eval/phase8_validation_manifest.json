@@ -5,9 +5,9 @@
   "created_utc": "2026-12-19T13:31:50Z",
   "provenance": {
     "scheme": "phase8_source_files_sha256_v2",
-    "implementation_base_commit": "9c4d0196093187355f5caf6ffbb631ebafaf0ba6",
+    "implementation_base_commit": "1a6504b17834693bd737af82340e0fd219ed7c22",
     "implementation_sources_sha256": {
-      "analysis/context_budget.py": "da23b0ade2b912cc3edcd9d97460c28bcd3dd79a0ecbee0fae06f4d20fa37fd2",
+      "analysis/context_budget.py": "f3e35744160912e15dea112777d37c9ebf04e172b99c265baa5f8d00ea5c8fd9",
       "analysis/phase8_evaluation.py": "3f5d7073586d30e571f264457bbc29f982981299e6ac3bd4ea9ee3f859d80707",
       "analysis/sampling_seeds.py": "119709838f5f01dd11972405d362cbfbef58950e6d3a3282a3d730bb197b3af8",
       "analysis/trace.py": "dd154f6ac7816e14481a54070eb18cd139fd16c396f0a6a6bc0f3d189951462d",
@@ -36,10 +36,10 @@
       "scripts/evaluate_phase8.py": "eb6e9cb00c3b54dd8d4c0584e35731ebba7db3990f8f6aea7429094a2afe3baa",
       "scripts/phase8_cpu_preflight.py": "0b4477d821e7714c2c205b649ea0286e531657f2a503bde27586794b46e97179",
       "scripts/phase8_gpu0_smoke.py": "196953bbb2450178375890559f93ec43bd70d6c9c9676099d413b02278bd6613",
+      "scripts/issue_phase8_user_authorization.py": "4e2202b4cccd9cd97283550475a6aefb92e1d232b9c3f688be8b4cba0e33230c",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
-      "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736",
-      "scripts/issue_phase8_user_authorization.py": "4e2202b4cccd9cd97283550475a6aefb92e1d232b9c3f688be8b4cba0e33230c"
+      "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
     }
   },
   "config": {
@@ -108,7 +108,7 @@
   "evaluation_inputs": {
     "scheme": "phase8_task_trees_and_runtime_files_sha256_v1",
     "files_sha256": {
-      "analysis/context_budget.py": "da23b0ade2b912cc3edcd9d97460c28bcd3dd79a0ecbee0fae06f4d20fa37fd2",
+      "analysis/context_budget.py": "f3e35744160912e15dea112777d37c9ebf04e172b99c265baa5f8d00ea5c8fd9",
       "analysis/phase8_evaluation.py": "3f5d7073586d30e571f264457bbc29f982981299e6ac3bd4ea9ee3f859d80707",
       "analysis/sampling_seeds.py": "119709838f5f01dd11972405d362cbfbef58950e6d3a3282a3d730bb197b3af8",
       "analysis/trace.py": "dd154f6ac7816e14481a54070eb18cd139fd16c396f0a6a6bc0f3d189951462d",
@@ -374,7 +374,7 @@
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
       "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
     },
-    "sha256": "338b8692dc30677a62bfb1f003bc0298331a5efb9854bce8aad37cd0cf186ed3"
+    "sha256": "c499c455936b8370560cc6be0cd2c4972e167680d1f6735d2e4fd7743cefb279"
   },
   "benchmark_train_allowlist_sha256": "fec0445bf806f7d642a0f40228098d9bdb29891e897867121c755caff975365e",
   "base_model": {
