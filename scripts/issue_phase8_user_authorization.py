@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -74,15 +75,32 @@ def issue_authorization(destination: Path, *, purpose: str, operator_approval: s
     inputs_sha = inputs.get("sha256") if isinstance(inputs, dict) else None
     if not isinstance(inputs_sha, str):
         raise evaluator.Phase8ExecutionError("evaluation-input digest is missing from the manifest")
+    run_id = evaluator.validate_run_id(manifest.get("run_id"))
+    base_model = manifest.get("base_model")
+    model_revision = base_model.get("revision") if isinstance(base_model, dict) else None
+    adapter = manifest.get("adapter")
+    checkpoint_sha = adapter.get("sha256") if isinstance(adapter, dict) else None
+    provenance = evaluator._execution_provenance()
+    evaluator_source_sha256 = provenance.get("source_sha256", {}).get("scripts/evaluate_phase8.py")
+    if not isinstance(model_revision, str) or not model_revision:
+        raise evaluator.Phase8ExecutionError("base-model revision is missing from the manifest")
+    if not isinstance(checkpoint_sha, str) or re.fullmatch(r"[0-9a-f]{64}", checkpoint_sha) is None:
+        raise evaluator.Phase8ExecutionError("adapter checkpoint SHA-256 is missing from the manifest")
+    if not isinstance(evaluator_source_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", evaluator_source_sha256) is None:
+        raise evaluator.Phase8ExecutionError("evaluator source SHA-256 is missing from provenance")
     record = {
         "schema": evaluator.GPU_AUTHORIZATION_SCHEMA,
         "approved": True,
         "authorization_mode": "non_root_user",
         "authorized_uid": os.geteuid(),
         "authorized_group": evaluator.GPU_AUTHORIZATION_GROUP,
-        "evaluation_commit": evaluator._execution_provenance()["git_commit"],
+        "evaluation_commit": provenance["git_commit"],
+        "evaluator_source_sha256": evaluator_source_sha256,
+        "run_id": run_id,
         "validation_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "evaluation_inputs_sha256": inputs_sha,
+        "base_model_revision": model_revision,
+        "adapter_checkpoint_sha256": checkpoint_sha,
         "gpu_index": 0,
         "purpose": purpose,
         "operator_approval": operator_approval.strip(),

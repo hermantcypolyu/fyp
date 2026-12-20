@@ -70,7 +70,7 @@ VLLM_VERSION = "0.6.1.post2"
 RUN_ID = PHASE8_RUN_ID
 CHECKPOINT_ID_BASE = f"base_3b@{BASE_MODEL_REVISION}"
 CHECKPOINT_ID_LORA = "phase7-one-step-lora"
-GPU_AUTHORIZATION_SCHEMA = "phase8_gpu_authorization_v1"
+GPU_AUTHORIZATION_SCHEMA = "phase8_gpu_authorization_v2"
 GPU_SMOKE_AUTHORIZATION_PURPOSE = "phase8_v3_gpu_smoke"
 GPU_INFERENCE_AUTHORIZATION_PURPOSE = "phase8_v3_inference"
 GPU_AUTHORIZATION_PURPOSE = GPU_INFERENCE_AUTHORIZATION_PURPOSE
@@ -105,12 +105,12 @@ def _build_run_identity(
     checkpoint_sha: str,
     provenance: dict[str, Any],
     context_policy_sha256: str,
-) -> tuple[dict[str, str], str]:
+) -> tuple[dict[str, Any], str]:
     run_id = validate_run_id(run_id)
     source_sha = provenance.get("source_sha256", {}).get("scripts/evaluate_phase8.py")
     if not isinstance(source_sha, str) or re.fullmatch(r"[0-9a-f]{64}", source_sha) is None:
         raise Phase8ExecutionError("evaluator source SHA-256 is missing or malformed")
-    identity = {
+    identity: dict[str, Any] = {
         "run_id": run_id,
         "evaluator_git_commit": str(provenance.get("git_commit", "")),
         "evaluator_source_sha256": source_sha,
@@ -118,6 +118,8 @@ def _build_run_identity(
         "evaluation_inputs_sha256": evaluation_inputs_sha256,
         "base_model_revision": BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": checkpoint_sha,
+        "authorization_purpose": GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        "gpu_index": 0,
         "context_policy_version": PHASE8_CONTEXT_POLICY_VERSION,
         "context_policy_sha256": context_policy_sha256,
     }
@@ -286,8 +288,12 @@ def _validate_gpu_authorization_record(
     record: Any,
     *,
     evaluation_commit: str,
+    evaluator_source_sha256: str,
+    run_id: str,
     manifest_sha256: str,
     evaluation_inputs_sha256: str,
+    base_model_revision: str,
+    adapter_checkpoint_sha256: str,
     required_purpose: str,
 ) -> None:
     if required_purpose not in {
@@ -299,8 +305,12 @@ def _validate_gpu_authorization_record(
         "schema": GPU_AUTHORIZATION_SCHEMA,
         "approved": True,
         "evaluation_commit": evaluation_commit,
+        "evaluator_source_sha256": evaluator_source_sha256,
+        "run_id": run_id,
         "validation_manifest_sha256": manifest_sha256,
         "evaluation_inputs_sha256": evaluation_inputs_sha256,
+        "base_model_revision": base_model_revision,
+        "adapter_checkpoint_sha256": adapter_checkpoint_sha256,
         "gpu_index": 0,
         "purpose": required_purpose,
         "authorization_mode": "non_root_user",
@@ -359,12 +369,32 @@ def _authorize_gpu0_inference(
     evaluation_inputs_sha256 = evaluation_inputs.get("sha256") if isinstance(evaluation_inputs, dict) else None
     if not isinstance(evaluation_inputs_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", evaluation_inputs_sha256) is None:
         raise Phase8ExecutionError("validation manifest evaluation-input digest is malformed")
-    commit = _execution_provenance()["git_commit"]
+    provenance = _execution_provenance()
+    source_sha = provenance.get("source_sha256", {}).get("scripts/evaluate_phase8.py")
+    if not isinstance(source_sha, str) or re.fullmatch(r"[0-9a-f]{64}", source_sha) is None:
+        raise Phase8ExecutionError("evaluator source SHA-256 is missing or malformed")
+    run_id = manifest.get("run_id")
+    try:
+        run_id = validate_run_id(run_id)
+    except Phase8ExecutionError as exc:
+        raise Phase8ExecutionError("authorization manifest has an unsupported run ID") from exc
+    adapter = manifest.get("adapter")
+    checkpoint_sha = adapter.get("sha256") if isinstance(adapter, dict) else None
+    base_model = manifest.get("base_model")
+    model_revision = base_model.get("revision") if isinstance(base_model, dict) else None
+    if not isinstance(checkpoint_sha, str) or re.fullmatch(r"[0-9a-f]{64}", checkpoint_sha) is None:
+        raise Phase8ExecutionError("validation manifest adapter checkpoint SHA-256 is malformed")
+    if not isinstance(model_revision, str) or not model_revision:
+        raise Phase8ExecutionError("validation manifest model revision is malformed")
     _validate_gpu_authorization_record(
         _read_user_issued_authorization(Path(authorization_file)),
-        evaluation_commit=commit,
+        evaluation_commit=provenance["git_commit"],
+        evaluator_source_sha256=source_sha,
+        run_id=run_id,
         manifest_sha256=hashlib.sha256(disk_manifest_bytes).hexdigest(),
         evaluation_inputs_sha256=evaluation_inputs_sha256,
+        base_model_revision=model_revision,
+        adapter_checkpoint_sha256=checkpoint_sha,
         required_purpose=required_purpose,
     )
 

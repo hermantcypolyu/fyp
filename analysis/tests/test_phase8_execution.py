@@ -263,13 +263,15 @@ def test_run_id_validation_and_output_path_are_strict():
             evaluator.validate_run_id(bad_run_id)
 
 
-def test_run_id_cli_defaults_to_fresh_v3_name_and_rejects_v2(monkeypatch):
+def test_run_id_cli_defaults_to_retry1_and_rejects_previous_run(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py"])
-    assert evaluator.parse_args().run_id == evaluator.RUN_ID
+    assert evaluator.parse_args().run_id == "phase8_train_validation_3b_paired_v3_retry1"
 
     monkeypatch.setattr(sys, "argv", ["evaluate_phase8.py", "--run-id", "phase8_train_validation_3b_paired_v2"])
     with pytest.raises(SystemExit):
         evaluator.parse_args()
+    with pytest.raises(evaluator.Phase8ExecutionError, match="fresh run ID"):
+        evaluator.validate_run_id("phase8_train_validation_3b_paired_v3")
 
 
 def test_run_identity_digest_binds_each_provenance_component():
@@ -293,6 +295,8 @@ def test_run_identity_digest_binds_each_provenance_component():
         "evaluation_inputs_sha256": EVALUATION_INPUTS_SHA256,
         "base_model_revision": evaluator.BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": "d" * 64,
+        "authorization_purpose": evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        "gpu_index": 0,
         "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
         "context_policy_sha256": "e" * 64,
     }
@@ -432,6 +436,8 @@ def test_fresh_run_writes_identity_only_under_selected_run_id(monkeypatch, tmp_p
         "evaluation_inputs_sha256": EVALUATION_INPUTS_SHA256,
         "base_model_revision": evaluator.BASE_MODEL_REVISION,
         "lora_checkpoint_sha256": checkpoint_sha,
+        "authorization_purpose": evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
+        "gpu_index": 0,
         "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
         "context_policy_sha256": context_policy_sha,
     }
@@ -450,6 +456,45 @@ def test_resume_with_another_run_id_cannot_fall_back_to_default_artifacts(monkey
         evaluator.validate_run_id(legacy_id)
 
     assert (legacy_dir / "sentinel").read_text(encoding="utf-8") == "leave intact"
+
+
+def test_retry1_output_is_isolated_from_immutable_previous_v3_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
+    previous_id = "phase8_train_validation_3b_paired_v3"
+    previous_dir = tmp_path / "results" / "raw" / previous_id
+    previous_dir.mkdir(parents=True)
+    sentinel = previous_dir / "infrastructure_failures.jsonl"
+    sentinel.write_text("immutable failed attempt\n", encoding="utf-8")
+
+    retry_dir = evaluator.output_root_for_run_id(evaluator.RUN_ID)
+    assert evaluator.RUN_ID == "phase8_train_validation_3b_paired_v3_retry1"
+    assert retry_dir == tmp_path / "results" / "raw" / evaluator.RUN_ID
+    assert not retry_dir.exists()
+    with pytest.raises(evaluator.Phase8ExecutionError, match="fresh run ID"):
+        evaluator.validate_run_id(previous_id)
+    assert sentinel.read_text(encoding="utf-8") == "immutable failed attempt\n"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("authorization_purpose", evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE),
+        ("gpu_index", 1),
+    ],
+)
+def test_resume_rejects_run_identity_with_different_execution_scope(monkeypatch, tmp_path, field, value):
+    run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
+        tmp_path, monkeypatch
+    )
+    metadata_path = run_dir / "run_manifest.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["run_identity"][field] = value
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(evaluator.Phase8ExecutionError, match="identity digest or bound provenance"):
+        evaluator._load_complete_pairs(
+            run_dir, run_id, manifest_sha, evaluation_inputs_sha256=EVALUATION_INPUTS_SHA256, resume=True
+        )
 
 
 def test_heldout_path_denial_normalizes_absolute_and_traversal_paths():

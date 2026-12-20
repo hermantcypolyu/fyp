@@ -13,6 +13,8 @@ from scripts.issue_phase8_user_authorization import issue_authorization
 EVALUATION_COMMIT = "a" * 40
 MANIFEST_SHA256 = "b" * 64
 INPUTS_SHA256 = "c" * 64
+SOURCE_SHA256 = "d" * 64
+CHECKPOINT_SHA256 = "e" * 64
 
 
 def _authorization_record() -> dict:
@@ -20,8 +22,12 @@ def _authorization_record() -> dict:
         "schema": evaluator.GPU_AUTHORIZATION_SCHEMA,
         "approved": True,
         "evaluation_commit": EVALUATION_COMMIT,
+        "evaluator_source_sha256": SOURCE_SHA256,
+        "run_id": evaluator.RUN_ID,
         "validation_manifest_sha256": MANIFEST_SHA256,
         "evaluation_inputs_sha256": INPUTS_SHA256,
+        "base_model_revision": evaluator.BASE_MODEL_REVISION,
+        "adapter_checkpoint_sha256": CHECKPOINT_SHA256,
         "gpu_index": 0,
         "purpose": evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
         "authorization_mode": "non_root_user",
@@ -35,8 +41,12 @@ def _validate(record: dict) -> None:
     evaluator._validate_gpu_authorization_record(
         record,
         evaluation_commit=EVALUATION_COMMIT,
+        evaluator_source_sha256=SOURCE_SHA256,
+        run_id=evaluator.RUN_ID,
         manifest_sha256=MANIFEST_SHA256,
         evaluation_inputs_sha256=INPUTS_SHA256,
+        base_model_revision=evaluator.BASE_MODEL_REVISION,
+        adapter_checkpoint_sha256=CHECKPOINT_SHA256,
         required_purpose=evaluator.GPU_INFERENCE_AUTHORIZATION_PURPOSE,
     )
 
@@ -51,8 +61,12 @@ def test_smoke_authorization_accepts_only_smoke_scope():
     evaluator._validate_gpu_authorization_record(
         record,
         evaluation_commit=EVALUATION_COMMIT,
+        evaluator_source_sha256=SOURCE_SHA256,
+        run_id=evaluator.RUN_ID,
         manifest_sha256=MANIFEST_SHA256,
         evaluation_inputs_sha256=INPUTS_SHA256,
+        base_model_revision=evaluator.BASE_MODEL_REVISION,
+        adapter_checkpoint_sha256=CHECKPOINT_SHA256,
         required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
     )
 
@@ -70,8 +84,12 @@ def test_full_evaluation_authorization_is_rejected_by_smoke_scope():
         evaluator._validate_gpu_authorization_record(
             record,
             evaluation_commit=EVALUATION_COMMIT,
+            evaluator_source_sha256=SOURCE_SHA256,
+            run_id=evaluator.RUN_ID,
             manifest_sha256=MANIFEST_SHA256,
             evaluation_inputs_sha256=INPUTS_SHA256,
+            base_model_revision=evaluator.BASE_MODEL_REVISION,
+            adapter_checkpoint_sha256=CHECKPOINT_SHA256,
             required_purpose=evaluator.GPU_SMOKE_AUTHORIZATION_PURPOSE,
         )
 
@@ -80,8 +98,12 @@ def test_full_evaluation_authorization_is_rejected_by_smoke_scope():
     ("field", "value", "message"),
     [
         ("evaluation_commit", "d" * 40, "evaluation_commit"),
+        ("evaluator_source_sha256", "f" * 64, "evaluator_source_sha256"),
+        ("run_id", "phase8_train_validation_3b_paired_v3", "run_id"),
         ("validation_manifest_sha256", "e" * 64, "validation_manifest_sha256"),
         ("evaluation_inputs_sha256", "f" * 64, "evaluation_inputs_sha256"),
+        ("base_model_revision", "different-revision", "base_model_revision"),
+        ("adapter_checkpoint_sha256", "f" * 64, "adapter_checkpoint_sha256"),
         ("gpu_index", 1, "GPU index 0"),
         ("purpose", "phase8_training", "purpose"),
     ],
@@ -105,6 +127,13 @@ def test_authorization_rejects_mismatched_binding(field, value, message):
 )
 def test_authorization_rejects_missing_or_invalid_evidence(record):
     with pytest.raises(evaluator.Phase8ExecutionError, match="authorization"):
+        _validate(record)
+
+
+def test_stale_authorization_schema_is_rejected():
+    record = _authorization_record()
+    record["schema"] = "phase8_gpu_authorization_v1"
+    with pytest.raises(evaluator.Phase8ExecutionError, match="authorization schema"):
         _validate(record)
 
 
@@ -198,9 +227,22 @@ def test_user_authorization_issuer_creates_bound_0400_artifact(tmp_path, monkeyp
     monkeypatch.setattr(os, "getgroups", lambda: [os.getgid()])
     monkeypatch.setattr(evaluator, "_git_status_clean", lambda: None)
     monkeypatch.setattr(evaluator, "verify_manifest", lambda _manifest: None)
-    manifest_bytes = json.dumps({"evaluation_inputs": {"sha256": INPUTS_SHA256}}, separators=(",", ":")).encode()
+    manifest = {
+        "run_id": evaluator.RUN_ID,
+        "evaluation_inputs": {"sha256": INPUTS_SHA256},
+        "base_model": {"revision": evaluator.BASE_MODEL_REVISION},
+        "adapter": {"sha256": CHECKPOINT_SHA256},
+    }
+    manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
     monkeypatch.setattr(evaluator, "secure_read_optional_bytes_beneath", lambda *_a, **_k: manifest_bytes)
-    monkeypatch.setattr(evaluator, "_execution_provenance", lambda: {"git_commit": EVALUATION_COMMIT})
+    monkeypatch.setattr(
+        evaluator,
+        "_execution_provenance",
+        lambda: {
+            "git_commit": EVALUATION_COMMIT,
+            "source_sha256": {"scripts/evaluate_phase8.py": SOURCE_SHA256},
+        },
+    )
     monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path / "repo")
     evaluator.REPO_ROOT.mkdir()
     destination = tmp_path / "auth" / "authorization.json"
@@ -211,4 +253,9 @@ def test_user_authorization_issuer_creates_bound_0400_artifact(tmp_path, monkeyp
     )
     assert path == destination
     assert stat.S_IMODE(path.stat().st_mode) == 0o400
-    assert json.loads(path.read_text())["authorized_uid"] == os.geteuid()
+    issued = json.loads(path.read_text())
+    assert issued["authorized_uid"] == os.geteuid()
+    assert issued["run_id"] == evaluator.RUN_ID
+    assert issued["evaluator_source_sha256"] == SOURCE_SHA256
+    assert issued["base_model_revision"] == evaluator.BASE_MODEL_REVISION
+    assert issued["adapter_checkpoint_sha256"] == CHECKPOINT_SHA256
