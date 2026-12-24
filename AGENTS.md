@@ -45,9 +45,11 @@ authorization, one commit at a time.
 ## Commands
 
 - `make install` — `uv sync --extra dev` (CPU-only).
-- `make check` — currently `seal-check + validate + verify-gold + test + lint`
-  (the fast-layer split into `check`/`check-full` lands in C5; do not assume
-  it exists yet).
+- `make check` — fast check: CPU-only, deterministic, offline, safe on a
+  fresh clone: `seal-check + validate + test + lint + import-boundaries
+  + security + phase8-preflight`.
+- `make check-full` — fast check plus `verify-gold` and approved
+  slow/integration checks. GPU targets are never part of either.
 - `make validate` — schema-validate every task; `make new-task ID=…` — scaffold.
 - `make gold-patches` / `make verify-gold` — regenerate and prove gold patches.
 - `make test`, `make lint`, `make fmt` — tests and Ruff.

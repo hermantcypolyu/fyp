@@ -1,0 +1,68 @@
+version: 1
+note: Hash-bound grandfathered exceptions for pre-existing machine-specific absolute paths. An entry suppresses findings only
+  while the file SHA-256 matches exactly; any content change revives the finding. Never add directory-wide or pattern exemptions.
+  New files must be clean.
+grandfathered:
+- path: analysis/tests/test_phase6m_test_runner_interpreter.py
+  sha256: d3ba360c4d7266f90a342cd69387435e0cd7f043c8253d74b6215dbe929a0d57
+  reason: Synthetic fixture simulating the serving interpreter at its historical absolute path; test-only, no real credential
+    or endpoint.
+  provenance: Phase 6M test-runner correction (docs/PHASE6M_TEST_RUNNER_CORRECTION.md)
+  status: grandfathered
+- path: configs/eval/baseline_phase6.yaml
+  sha256: 6398f9117951169453945368c79253876552a6507bad63898fd8a9ae05824752
+  reason: Historical Phase 6 baseline config comment naming the serving venv; superseded by Phase 8 manifests, left immutable.
+  provenance: Phase 6 baseline config (configs/eval/baseline_phase6.yaml)
+  status: grandfathered
+- path: configs/eval/phase7_rollout_capture_3b.yaml
+  sha256: 02b49db3d30d6f86b98cabe3a3d59ee5a2b5a0cd02c7097ee5ad9220a403d188
+  reason: Phase 7 rollout-capture config pinning the local model snapshot path; historical evidence config.
+  provenance: Phase 7 rollout capture (docs/PHASE7_ROLLOUT_CAPTURE.md)
+  status: grandfathered
+- path: configs/eval/phase8_validation.yaml
+  sha256: b408a92baaf263e05a38e9820f26e04f1d9b0a6044364f1cd26f8609ab80e27c
+  reason: Phase 8 validation config pinning the local model snapshot path; Phase 8 entry-point configuration.
+  provenance: Phase 8 validation manifest (configs/eval/phase8_validation_manifest.json)
+  status: grandfathered
+- path: configs/eval/phase8_validation_manifest.json
+  sha256: 329844caded432591affc5c2a48ea01a8061e2791bb9096b28e1b827b0715d34
+  reason: FROZEN Phase 8 validation manifest (hash-bound by provenance); local_path is part of sealed evidence. Must not be
+    edited.
+  provenance: Frozen Phase 8 manifest; verified by scripts/phase8_cpu_preflight.py --verify
+  status: grandfathered
+- path: docs/CONSOLIDATION_REQUIREMENTS.md
+  sha256: aa5db19d613a117f86d054886318e3583b7cabc1b195157748104e6086978e8c
+  reason: Illustrative example of a forbidden hard-coded absolute path in the reproducibility requirements.
+  provenance: Gate 1 consolidation requirements (FINAL / APPROVED)
+  status: grandfathered
+- path: docs/PHASE6B_SMOKE_PROTOCOL.md
+  sha256: 13d5d1360f817c021aeabbf423998d3a318cf656f3cb979ca8bb38dcb3f1f5c1
+  reason: Historical Phase 6B smoke protocol recording the serving venv interpreter path used at execution time.
+  provenance: Phase 6B smoke protocol (NOT-EXECUTED)
+  status: grandfathered
+- path: docs/PHASE6M_TEST_RUNNER_CORRECTION.md
+  sha256: 9b288739159947831ab909aabc5d31030f47b214f444ec3153442a51347122f4
+  reason: Historical Phase 6M correction report recording the serving venv path that caused the interpreter mismatch.
+  provenance: Phase 6M test-runner correction report
+  status: grandfathered
+- path: docs/PHASE8A_READINESS_REPORT.md
+  sha256: 3ddb1ded352d19abdb158acc260942c514480a5bf99869cc890d76e1741434db
+  reason: Historical Phase 8A readiness report recording the working directory of the recorded run.
+  provenance: Phase 8A readiness report
+  status: grandfathered
+- path: docs/decisions/0001-build-machine-has-no-nvidia-gpu.md
+  sha256: 54e3f8f1624019d71ca4c5116867a6d7ff8b29bebc613e7891777213234c28e2
+  reason: Illustrative generic Windows system path in an ADR about GPU absence; not a machine-specific credential or endpoint.
+  provenance: ADR 0001
+  status: grandfathered
+- path: envs/coding_env/tools.py
+  sha256: 9c5398265cc7b491ccb7103486f8afa3d629790014ce2d03a36d0f13c84ff477
+  reason: Illustrative example in a docstring stating sandbox paths must never be Windows absolute paths.
+  provenance: envs/coding_env/tools.py docstring
+  status: grandfathered
+- path: scripts/phase8_cpu_preflight.py
+  sha256: 0b4477d821e7714c2c205b649ea0286e531657f2a503bde27586794b46e97179
+  reason: Opt-in --compute-base-snapshot-hash helper hard-codes the recorded local model snapshot; not exercised by --verify
+    or the fast check.
+  provenance: Phase 8 CPU preflight
+  status: grandfathered

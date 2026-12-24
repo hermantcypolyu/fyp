@@ -12,7 +12,8 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet('help', 'install', 'new-task', 'gold-patches', 'validate', 'verify-gold',
-        'catalogue', 'smoke', 'smoke-gym', 'test', 'lint', 'fmt', 'check', 'freshclone', 'clean')]
+        'catalogue', 'smoke', 'smoke-gym', 'test', 'lint', 'fmt', 'check', 'check-full',
+        'import-boundaries', 'security', 'phase8-preflight', 'seal-check', 'freshclone', 'clean')]
     [string]$Target = 'help',
 
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -51,7 +52,12 @@ switch ($Target) {
             @('test', 'Unit tests'),
             @('lint', 'Ruff lint + format check'),
             @('fmt', 'Auto-fix lint and format'),
-            @('check', 'Everything CI runs'),
+            @('check', 'Fast check: seal + validate + test + lint + boundaries + security + preflight'),
+            @('check-full', 'Fast check plus gold-patch verification'),
+            @('import-boundaries', 'AST lint: enforce docs/MODULE_BOUNDARIES.md import rules'),
+            @('security', 'Lint tracked files for secrets, machine-specific paths, private endpoints'),
+            @('phase8-preflight', 'Verify Phase 8 CPU provenance (read-only, --verify only)'),
+            @('seal-check', 'Fail if the sealed held-out split has changed'),
             @('freshclone', 'The five-step acceptance check (spec 0.3)'),
             @('clean', 'Remove caches and sandbox scratch')
         ) | ForEach-Object { "  {0,-12} {1}" -f $_[0], $_[1] }
@@ -74,13 +80,35 @@ switch ($Target) {
         Invoke-Step 'ruff format' { & $uv run ruff format . }
     }
     'check' {
+        # Fast check: CPU-only, deterministic, offline, safe on a fresh clone.
+        & $PSCommandPath seal-check
         & $PSCommandPath validate
-        & $PSCommandPath verify-gold
         & $PSCommandPath test
         & $PSCommandPath lint
+        & $PSCommandPath import-boundaries
+        & $PSCommandPath security
+        & $PSCommandPath phase8-preflight
+    }
+    'check-full' {
+        # Full check: fast check plus gold-patch verification.
+        & $PSCommandPath check
+        & $PSCommandPath verify-gold
+    }
+    'import-boundaries' {
+        Invoke-Step 'import boundaries' { & $uv run python scripts/check_import_boundaries.py }
+    }
+    'security' {
+        Invoke-Step 'security lint' { & $uv run python scripts/check_security.py }
+    }
+    'phase8-preflight' {
+        Invoke-Step 'Phase 8 CPU preflight' { & $uv run python scripts/phase8_cpu_preflight.py --verify }
+    }
+    'seal-check' {
+        Invoke-Step 'seal check' { & $uv run python scripts/check_heldout_seal.py }
     }
     'freshclone' {
         Invoke-Step 'uv sync' { & $uv sync --extra dev }
+        & $PSCommandPath seal-check
         & $PSCommandPath validate
         & $PSCommandPath verify-gold
         & $PSCommandPath test
