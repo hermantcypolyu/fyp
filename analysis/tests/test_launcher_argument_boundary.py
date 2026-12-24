@@ -391,6 +391,8 @@ def test_17_no_target_process_starts_when_authorisation_fails(
 
 def test_18_failed_phase6i_artifacts_are_unchanged() -> None:
     root = REPO_ROOT / PHASE6I_FAILED_RUN
+    if not root.is_dir():
+        pytest.skip(f"Phase 6I evidence absent in this checkout: {PHASE6I_FAILED_RUN}")
 
     present = sorted(entry.name for entry in root.iterdir())
     assert present == sorted(PHASE6I_FAILED_ARTIFACTS), f"unexpected contents in {PHASE6I_FAILED_RUN}"

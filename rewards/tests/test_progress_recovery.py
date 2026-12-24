@@ -22,9 +22,34 @@ from typing import Any
 import pytest
 
 from rewards.v2 import progress_reward
-from scripts.reward_distribution import progress_availability, smoke_counts_of, smoke_delta_of
+from scripts.reward_distribution import (
+    load_rollouts,
+    progress_availability,
+    smoke_counts_of,
+    smoke_delta_of,
+)
 
 RAW = Path("results/raw")
+
+
+def _historical_transcripts_present() -> bool:
+    """True only if a Phase 3 private-transcript rollout is on disk.
+
+    The historical evidence stores each tool call under ``response.output``;
+    the Phase 7 public schema has ``response: null`` and no transcript. This
+    checks the schema only, never the scraped counts, so a scrape regression
+    still fails the assertions instead of skipping.
+    """
+    for row in load_rollouts(RAW):
+        response = row.get("response")
+        if not isinstance(response, dict):
+            continue
+        output = response.get("output")
+        if isinstance(output, list) and any(
+            isinstance(entry, dict) and isinstance(entry.get("output"), str) for entry in output
+        ):
+            return True
+    return False
 
 
 def _row(outputs: list[str]) -> dict[str, Any]:
@@ -78,7 +103,10 @@ def test_the_single_reading_case_is_always_zero():
 # --- the finding, pinned to the data -----------------------------------------------------
 
 
-@pytest.mark.skipif(not RAW.is_dir(), reason="no results/raw in this checkout")
+@pytest.mark.skipif(
+    not _historical_transcripts_present(),
+    reason="no historical Phase 3 transcript rollouts in this checkout",
+)
 def test_progress_is_measurable_on_the_historical_rollouts():
     """If this fails the scrape has broken, not the model."""
     from scripts.reward_distribution import load_rollouts
@@ -89,7 +117,10 @@ def test_progress_is_measurable_on_the_historical_rollouts():
     assert availability["rows_with_a_test_run"] > 0, "no rollout on disk exposes a test count"
 
 
-@pytest.mark.skipif(not RAW.is_dir(), reason="no results/raw in this checkout")
+@pytest.mark.skipif(
+    not _historical_transcripts_present(),
+    reason="no historical Phase 3 transcript rollouts in this checkout",
+)
 def test_no_historical_rollout_ever_improved():
     """The measured basis for calling B unexercised rather than merely unshipped.
 
