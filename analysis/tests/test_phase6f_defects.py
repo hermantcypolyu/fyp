@@ -30,6 +30,7 @@ import pytest
 import yaml
 
 import scripts.collect_baseline_rollouts as collector_module
+from analysis.context_budget import prompt_hash
 from analysis.trace import PRIVATE_MODE, TraceError, secure_write_private_log
 from scripts.collect_baseline_rollouts import (
     BaselineConfig,
@@ -524,7 +525,13 @@ def test_native_infrastructure_failure_is_validated_after_classification(
         close=lambda: None,
         grade=lambda: pytest.fail("infrastructure failures must not be graded"),
     )
-    probe = Probe(prompt_tokens=10, budget=cfg.context_budget(), status="ok")
+    probe = Probe(
+        prompt_tokens=10,
+        budget=cfg.context_budget(),
+        status="ok",
+        prompt_token_ids=(1, 2, 3),
+        prompt_sha256=prompt_hash((1, 2, 3)),
+    )
     monkeypatch.setattr(collector_module.EpisodeSession, "open", lambda _task: session)
     monkeypatch.setattr(collector_module, "preflight", lambda *_args, **_kwargs: probe)
     monkeypatch.setattr(collector_module, "_system_prompt", lambda _cfg: "system")
@@ -537,7 +544,7 @@ def test_native_infrastructure_failure_is_validated_after_classification(
             return SimpleNamespace(
                 text="answer",
                 request_output=SimpleNamespace(
-                    prompt_token_ids=[1],
+                    prompt_token_ids=[1, 2, 3],
                     outputs=[SimpleNamespace(token_ids=[2], logprobs=None)],
                     finished=True,
                 ),
