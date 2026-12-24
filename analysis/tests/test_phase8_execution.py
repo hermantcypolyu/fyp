@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import stat
 import sys
 import time
@@ -395,6 +396,7 @@ def test_new_run_refuses_existing_directory_and_resume_refuses_missing_directory
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_fresh_run_writes_identity_only_under_selected_run_id(monkeypatch, tmp_path):
     monkeypatch.setattr(evaluator, "REPO_ROOT", tmp_path)
     policy_path = evaluator.REPO_ROOT / evaluator.PHASE8_CONTEXT_POLICY_RELATIVE
@@ -482,6 +484,7 @@ def test_retry1_output_is_isolated_from_immutable_previous_v3_run(monkeypatch, t
         ("gpu_index", 1),
     ],
 )
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_rejects_run_identity_with_different_execution_scope(monkeypatch, tmp_path, field, value):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -702,6 +705,7 @@ def test_failed_initial_context_preflight_never_dispatches_to_model(monkeypatch)
     assert outcome.infrastructure_failure["model_executed"] is False
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_private_context_evidence_is_complete_owner_only_and_immutable(tmp_path):
     evidence = {
         "context_policy_version": evaluator.PHASE8_CONTEXT_POLICY_VERSION,
@@ -749,6 +753,7 @@ def test_private_context_evidence_is_complete_owner_only_and_immutable(tmp_path)
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_private_evidence_rejects_parent_symlink_for_write_and_read(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -783,6 +788,7 @@ def test_private_evidence_rejects_parent_symlink_for_write_and_read(tmp_path):
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_private_evidence_path_replacement_during_write_is_detected_and_cleaned(monkeypatch, tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -822,6 +828,7 @@ def test_private_evidence_path_replacement_during_write_is_detected_and_cleaned(
     assert list((run_dir / "private_context" / "moved-pair").iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, checkpoint_sha, _provenance, rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
     before_public = {arm: (run_dir / arm / "rollouts.jsonl").read_bytes() for arm in ("base_3b", "phase7_lora_3b")}
@@ -863,6 +870,7 @@ def test_resume_reuses_a_completed_pair_without_loading_or_generating(monkeypatc
     assert all((run_dir / arm / "rollouts.jsonl").read_bytes() == before_public[arm] for arm in before_public)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_incomplete_pair_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch, pair_status="incomplete"
@@ -874,6 +882,7 @@ def test_incomplete_pair_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -890,6 +899,7 @@ def test_invalid_attempt_artifact_is_rejected_on_resume(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_non_object_private_sidecar_is_rejected_on_resume(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -916,6 +926,7 @@ def test_non_object_private_sidecar_is_rejected_on_resume(monkeypatch, tmp_path)
         ("adapter_sha256", "different-checkpoint", "arm/checkpoint identity"),
     ],
 )
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_rejects_changed_manifest_revision_or_checkpoint(monkeypatch, tmp_path, field, value, message):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -931,6 +942,7 @@ def test_resume_rejects_changed_manifest_revision_or_checkpoint(monkeypatch, tmp
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_rejects_changed_evaluation_input_fingerprint(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -939,6 +951,7 @@ def test_resume_rejects_changed_evaluation_input_fingerprint(monkeypatch, tmp_pa
         evaluator._load_complete_pairs(run_dir, run_id, manifest_sha, evaluation_inputs_sha256="0" * 64, resume=True)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_rejects_changed_execution_source_hash(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -954,6 +967,7 @@ def test_resume_rejects_changed_execution_source_hash(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_rejects_saved_artifacts_with_a_different_run_id(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch
@@ -969,6 +983,7 @@ def test_resume_rejects_saved_artifacts_with_a_different_run_id(monkeypatch, tmp
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(tmp_path, monkeypatch)
     monkeypatch.setattr(evaluator, "sha256_tree", lambda _path: checkpoint_sha)
@@ -999,6 +1014,7 @@ def test_resume_rejects_pair_seed_that_differs_from_frozen_schedule(monkeypatch,
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_public_trace_mismatch_is_not_overwritten(monkeypatch, tmp_path):
     expected = _trace_row("task-a", "base_3b", 0, 123)
     existing = _trace_row("task-a", "base_3b", 1, 456)
@@ -1031,6 +1047,7 @@ def test_direct_gpu_entry_points_require_external_authorization(monkeypatch):
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_attempt_writer_rejects_parent_symlink_redirection(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1057,6 +1074,7 @@ def test_attempt_writer_rejects_parent_symlink_redirection(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_pair_writer_rejects_parent_symlink_redirection(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1073,6 +1091,7 @@ def test_pair_writer_rejects_parent_symlink_redirection(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_failure_writer_rejects_symlinked_leaf(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1097,6 +1116,7 @@ def test_failure_writer_rejects_symlinked_leaf(tmp_path):
     assert outside.read_text(encoding="utf-8") == "untouched\n"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_failure_writer_rejects_hard_linked_leaf(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1149,6 +1169,7 @@ def test_public_trace_rebuild_rejects_symlinked_leaf(tmp_path):
     assert outside.read_text(encoding="utf-8") == "untouched\n"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_run_directory_creation_rejects_symlinked_ancestor(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1163,6 +1184,7 @@ def test_run_directory_creation_rejects_symlinked_ancestor(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_attempt_writer_detects_parent_replacement_before_publication(monkeypatch, tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1229,6 +1251,7 @@ def test_prompt_evidence_labels_rendered_hash_as_telemetry_and_keeps_ids_private
     assert public[0]["prompt_token_ids_sha256"] == token_sha
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_duplicate_pair_identity_is_rejected_on_resume(monkeypatch, tmp_path):
     run_id, run_dir, manifest_sha, _checkpoint_sha, _provenance, _rows = _prepare_resume_artifacts(
         tmp_path, monkeypatch

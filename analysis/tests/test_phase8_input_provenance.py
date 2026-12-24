@@ -41,6 +41,9 @@ def _record(root: Path) -> dict:
     )
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="evaluation input hashing requires POSIX descriptor-relative no-follow access"
+)
 def test_evaluation_input_fingerprint_is_canonical_and_deterministic(tmp_path):
     root = _repository(tmp_path)
     first = _record(root)
@@ -62,6 +65,9 @@ def test_evaluation_input_fingerprint_is_canonical_and_deterministic(tmp_path):
         "benchmark/tasks/train/task_a/tests/test_module.py",
     ],
 )
+@pytest.mark.skipif(
+    os.name != "posix", reason="evaluation input hashing requires POSIX descriptor-relative no-follow access"
+)
 def test_task_repository_and_test_changes_invalidate_fingerprint(tmp_path, relative):
     root = _repository(tmp_path)
     frozen = _record(root)
@@ -71,6 +77,9 @@ def test_task_repository_and_test_changes_invalidate_fingerprint(tmp_path, relat
         preflight._verify_evaluation_inputs(frozen, [TASK_ID], repo_root=root, runtime_paths=RUNTIME_PATHS)
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="evaluation input hashing requires POSIX descriptor-relative no-follow access"
+)
 @pytest.mark.parametrize("operation", ["add", "delete"])
 def test_added_or_deleted_task_file_invalidates_fingerprint(tmp_path, operation):
     root = _repository(tmp_path)
@@ -86,6 +95,9 @@ def test_added_or_deleted_task_file_invalidates_fingerprint(tmp_path, operation)
         preflight._verify_evaluation_inputs(frozen, [TASK_ID], repo_root=root, runtime_paths=RUNTIME_PATHS)
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="evaluation input hashing requires POSIX descriptor-relative no-follow access"
+)
 def test_runtime_dependency_change_invalidates_fingerprint(tmp_path):
     root = _repository(tmp_path)
     frozen = _record(root)
@@ -116,6 +128,9 @@ def test_special_task_input_is_rejected(tmp_path):
         _record(root)
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="evaluation input hashing requires POSIX descriptor-relative no-follow access"
+)
 def test_task_tree_membership_change_during_hashing_is_rejected(monkeypatch, tmp_path):
     root = _repository(tmp_path)
     original_hash = preflight._hash_input_file_at

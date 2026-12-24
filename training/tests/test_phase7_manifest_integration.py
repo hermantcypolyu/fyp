@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -67,6 +68,7 @@ def write_pair(tmp_path):
     return public, private
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_round_trip_verifies_hashes_and_adapter_pair(tmp_path):
     public, private = write_pair(tmp_path)
     manifest_path = tmp_path / "manifest.json"
@@ -84,6 +86,7 @@ def test_manifest_round_trip_verifies_hashes_and_adapter_pair(tmp_path):
     assert manifest["protocol"]["weight_decay"] == 0.001
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_rejects_changed_public_reward(tmp_path):
     public, private = write_pair(tmp_path)
     manifest_path = tmp_path / "manifest.json"
@@ -98,6 +101,7 @@ def test_manifest_rejects_changed_public_reward(tmp_path):
         verify_phase7_manifest(manifest_path, rollouts_path=public, training_traces_path=private)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_rejects_duplicate_seed_before_adapter(tmp_path):
     public, private = write_pair(tmp_path)
     rows = [json.loads(line) for line in public.read_text().splitlines()]

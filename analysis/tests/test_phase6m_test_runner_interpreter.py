@@ -53,6 +53,10 @@ def _box(tmp_path: Path) -> Path:
 # --------------------------------------------------------------------------- 1. interpreter
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_run_tests_uses_the_project_test_interpreter(tmp_path, monkeypatch):
     """The subprocess actually launched must be the repository `.venv`, not this process."""
     monkeypatch.delenv(TEST_PYTHON_ENV, raising=False)
@@ -73,6 +77,10 @@ def test_run_tests_uses_the_project_test_interpreter(tmp_path, monkeypatch):
     assert launched == _resolve_test_interpreter()
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_resolution_prefers_the_project_venv_over_sys_executable(monkeypatch):
     """Regression guard for the 6L defect: `sys.executable` must not win by default."""
     monkeypatch.delenv(TEST_PYTHON_ENV, raising=False)
@@ -91,6 +99,10 @@ def test_explicit_override_wins(monkeypatch, tmp_path):
     assert _resolve_test_interpreter() == str(fake)
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_override_that_does_not_exist_is_ignored(monkeypatch):
     monkeypatch.setenv(TEST_PYTHON_ENV, "/nonexistent/python-does-not-exist")
     assert _resolve_test_interpreter() == str(_project_python())
@@ -107,6 +119,10 @@ def test_pytest_imports_in_the_project_interpreter(tmp_path):
     assert "No module named" not in result.stdout_tail
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_project_interpreter_can_import_pytest_directly():
     proc = subprocess.run(
         [str(_project_python()), "-c", "import pytest; print(pytest.__version__)"],
@@ -206,6 +222,10 @@ def test_missing_pytest_is_classified_as_infrastructure_failure(tmp_path, monkey
     assert result.summary() == "INFRASTRUCTURE ERROR"
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_missing_pytest_detection_marks_infrastructure_and_not_a_candidate_defect(monkeypatch, tmp_path):
     """Drive `run_tests` against a stub interpreter that emits the real 6L stderr."""
     stub = tmp_path / "stub_python"
@@ -251,6 +271,10 @@ def test_serving_interpreter_is_not_mutated_by_the_fix():
         assert banned not in source
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_run_tests_does_not_depend_on_the_calling_interpreter(monkeypatch):
     """Resolution must ignore `sys.executable`, so the serving venv cannot leak in."""
     monkeypatch.delenv(TEST_PYTHON_ENV, raising=False)
@@ -258,6 +282,10 @@ def test_run_tests_does_not_depend_on_the_calling_interpreter(monkeypatch):
     assert _resolve_test_interpreter() == str(_project_python())
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="project-venv interpreter resolution is POSIX-only in provenance-pinned benchmark/tools/task_loader.py",
+)
 def test_the_two_interpreter_paths_are_distinct_files():
     """Sanity: the project venv entry point is separate from the model-serving venv.
 

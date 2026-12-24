@@ -235,9 +235,9 @@ def dataset_version() -> dict[str, Any]:
         files = sorted(split_dir.glob("*/task.yaml"))
         split_digest = hashlib.sha256()
         for task_file in files:
-            split_digest.update(str(task_file.relative_to(REPO_ROOT)).encode())
+            split_digest.update(task_file.relative_to(REPO_ROOT).as_posix().encode())
             split_digest.update(task_file.read_bytes())
-            digest.update(str(task_file.relative_to(REPO_ROOT)).encode())
+            digest.update(task_file.relative_to(REPO_ROOT).as_posix().encode())
             digest.update(task_file.read_bytes())
         per_split[split_dir.name] = {"n_tasks": len(files), "sha256": split_digest.hexdigest()}
     return {"present": True, "splits": per_split, "sha256": digest.hexdigest()}
@@ -1312,7 +1312,9 @@ def _artifacts_block(executed: dict[str, Any] | None, *, out_dir: Path) -> dict[
         "server_pid": None,
     }
     if block["run_dir"] is None:
-        block["run_dir"] = str(out_dir.relative_to(REPO_ROOT)) if out_dir.is_relative_to(REPO_ROOT) else str(out_dir)
+        block["run_dir"] = (
+            out_dir.relative_to(REPO_ROOT).as_posix() if out_dir.is_relative_to(REPO_ROOT) else out_dir.as_posix()
+        )
     return block
 
 

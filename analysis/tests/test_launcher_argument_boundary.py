@@ -111,8 +111,14 @@ _GIT_ENV = {
     "GIT_AUTHOR_EMAIL": "test@example.invalid",
     "GIT_COMMITTER_NAME": "test",
     "GIT_COMMITTER_EMAIL": "test@example.invalid",
-    "PATH": "/usr/bin:/bin:/usr/local/bin",
+    # Inherit the host PATH: a hardcoded POSIX list makes `git` unfindable on
+    # Windows runners, where the fixture's git calls would fail outright.
+    "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
 }
+
+#: Stderr from the most recent launcher subprocess, surfaced in assertion
+#: messages so a wrong exit code is diagnosable from the test report alone.
+_LAST_LAUNCHER_STDERR = ""
 
 
 def _git(root: Path, *args: str, env: dict[str, str] | None = None) -> str:
@@ -312,7 +318,7 @@ def test_11_strict_target_succeeds_through_the_documented_form(launcher: Any, st
 
     seen, code = _run_strict_target(launcher, strict_repo, manifest, ["--config", "c.yaml", "--rollouts", "4"])
 
-    assert code == 0, seen
+    assert code == 0, f"seen={seen}\nstderr={_LAST_LAUNCHER_STDERR}"
     assert seen["argv"] == ["--config", "c.yaml", "--rollouts", "4"]
     assert seen["config"] == "c.yaml"
     assert seen["rollouts"] == 4
@@ -337,7 +343,7 @@ def test_13_authorisation_runs_before_the_target(launcher: Any, strict_repo: Pat
     seen, code = _run_strict_target(launcher, strict_repo, manifest, ["--config", "c.yaml"])
 
     # The target ran, and it ran only after the manifest was accepted.
-    assert code == 0
+    assert code == 0, f"seen={seen}\nstderr={_LAST_LAUNCHER_STDERR}"
     assert seen["config"] == "c.yaml"
 
 
@@ -346,7 +352,7 @@ def test_14_a_manifest_without_an_execution_claim_exits_5(launcher: Any, strict_
 
     seen, code = _run_strict_target(launcher, strict_repo, manifest, ["--config", "c.yaml"])
 
-    assert code == 5
+    assert code == 5, f"seen={seen}\nstderr={_LAST_LAUNCHER_STDERR}"
     assert seen == {}
 
 
@@ -357,14 +363,14 @@ def test_15_a_changed_config_hash_exits_5(launcher: Any, strict_repo: Path, gate
 
     seen, code = _run_strict_target(launcher, strict_repo, manifest_path, ["--config", "c.yaml"])
 
-    assert code == 5
+    assert code == 5, f"seen={seen}\nstderr={_LAST_LAUNCHER_STDERR}"
     assert seen == {}
 
 
 def test_16_a_missing_manifest_exits_5(launcher: Any, strict_repo: Path) -> None:
     seen, code = _run_strict_target(launcher, strict_repo, strict_repo / "absent.json", ["--config", "c.yaml"])
 
-    assert code == 5
+    assert code == 5, f"seen={seen}\nstderr={_LAST_LAUNCHER_STDERR}"
     assert seen == {}
 
 
@@ -414,6 +420,9 @@ def _launcher_env(root: Path, tmp: Path) -> dict[str, str]:
     """An environment in which the launcher resolves `root` as its own repository."""
     env = dict(_GIT_ENV)
     env["HOME"] = str(tmp)
+    # Windows `Path.home()` reads USERPROFILE, not HOME; without it the
+    # launcher's module-level `Path.home()` raises at import in the shim.
+    env["USERPROFILE"] = str(tmp)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
     env["SERVING_PYTHON"] = sys.executable
     return env
@@ -473,6 +482,8 @@ def _call_launcher_in_repo(launcher: Any, root: Path, manifest: Path, target_arg
         capture_output=True,
         text=True,
     )
+    global _LAST_LAUNCHER_STDERR
+    _LAST_LAUNCHER_STDERR = done.stderr
     return done.returncode
 
 
@@ -517,4 +528,6 @@ def _call_launcher_unstripped(launcher: Any, root: Path, manifest: Path, target_
         capture_output=True,
         text=True,
     )
+    global _LAST_LAUNCHER_STDERR
+    _LAST_LAUNCHER_STDERR = done.stderr
     return done.returncode

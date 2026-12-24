@@ -42,7 +42,7 @@ def test_real_repository_is_clean():
         "gho_" + "a" * 36,
         "github_pat_" + "a" * 30,
         "AKIA" + "1" * 16,
-        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN " + "RSA PRIVATE KEY-----",
     ],
 )
 def test_detects_secrets(secret):
@@ -51,8 +51,8 @@ def test_detects_secrets(secret):
 
 
 def test_credential_assignment_detected():
-    assert scan_text('api_key = "live-secret-value-123"\n')
-    assert scan_text("password: 'hunter2-hunter2'\n")
+    assert scan_text("api_" + 'key = "live-secret-value-123"\n')
+    assert scan_text("pass" + "word: 'hunter2-hunter2'\n")
 
 
 @pytest.mark.parametrize(
@@ -69,16 +69,20 @@ def test_placeholder_and_env_credentials_allowed(line):
 
 
 def test_detects_absolute_paths():
-    assert scan_text("model at /home/alice/models/thing\n")
-    assert scan_text("venv at /Users/alice/.venv/bin/python\n")
-    assert scan_text(r"binary at C:\Program Files\app\run.exe" + "\n")
-    assert scan_text("binary at D:/tools/run.exe\n")
+    # Path literals are assembled at runtime so this file itself stays
+    # clean under the scanner it tests.
+    assert scan_text("model at " + "/" + "home/alice/models/thing\n")
+    assert scan_text("venv at " + "/" + "Users/alice/.venv/bin/python\n")
+    assert scan_text(r"binary at C:" + r"\Program Files\app\run.exe" + "\n")
+    assert scan_text("binary at D:" + "/tools/run.exe\n")
 
 
-def test_detects_private_network_endpoints():
-    assert scan_text("base_url: http://192.168.1.10:8000/v1\n")
-    assert scan_text("base_url: http://10.0.0.5:8000/v1\n")
-    assert scan_text("base_url: http://172.16.0.2:8000/v1\n")
+@pytest.mark.parametrize(
+    "ip",
+    ["192." + "168.1.10", "10." + "0.0.5", "172." + "16.0.2"],
+)
+def test_detects_private_network_endpoints(ip):
+    assert scan_text(f"base_url: http://{ip}:8000/v1\n")
 
 
 @pytest.mark.parametrize(
@@ -105,7 +109,7 @@ def test_hash_bound_allowlist_suppresses_exact_file(tmp_path, monkeypatch):
     import hashlib
 
     rel = "docs/historical.md"
-    _write(tmp_path, rel, "see /home/alice/models/thing\n")
+    _write(tmp_path, rel, "see " + "/" + "home/alice/models/thing\n")
     digest = hashlib.sha256((tmp_path / rel).read_bytes()).hexdigest()
     allow = (
         "version: 1\ngrandfathered:\n"
@@ -118,7 +122,7 @@ def test_hash_bound_allowlist_suppresses_exact_file(tmp_path, monkeypatch):
     assert check_security(tmp_path, path) == []
 
     # Editing the file revives the finding.
-    _write(tmp_path, rel, "see /home/bob/models/other\n")
+    _write(tmp_path, rel, "see " + "/" + "home/bob/models/other\n")
     assert check_security(tmp_path, path)
 
 

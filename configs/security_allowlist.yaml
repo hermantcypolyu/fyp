@@ -4,7 +4,7 @@ note: Hash-bound grandfathered exceptions for pre-existing machine-specific abso
   New files must be clean.
 grandfathered:
 - path: analysis/tests/test_phase6m_test_runner_interpreter.py
-  sha256: d3ba360c4d7266f90a342cd69387435e0cd7f043c8253d74b6215dbe929a0d57
+  sha256: 64d3308f6505c95790660145fa87cb984319b2aeab151d2c0e5ab114e392b9c6
   reason: Synthetic fixture simulating the serving interpreter at its historical absolute path; test-only, no real credential
     or endpoint.
   provenance: Phase 6M test-runner correction (docs/PHASE6M_TEST_RUNNER_CORRECTION.md)

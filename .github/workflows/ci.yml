@@ -1,0 +1,48 @@
+name: CI
+
+# Fast check only (see AGENTS.md Commands). No GPU, model downloads,
+# research execution, or privileged credentials. No nightly jobs.
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux fast check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: phase8_cpu_preflight --verify checks that the frozen
+          # implementation base commit is an ancestor of HEAD.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install dependencies from the committed lockfile
+        run: uv sync --frozen --extra dev
+      - name: Fast check
+        run: make check
+
+  windows:
+    name: Windows fast check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: phase8_cpu_preflight --verify checks that the frozen
+          # implementation base commit is an ancestor of HEAD.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install dependencies from the committed lockfile
+        run: uv sync --frozen --extra dev
+      - name: Fast check
+        shell: pwsh
+        run: ./make.ps1 check

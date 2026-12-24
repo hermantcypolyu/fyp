@@ -12,6 +12,7 @@ rows, and refusing to describe anything that is not the Phase 7 group.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -131,6 +132,7 @@ def test_row_digest_changes_when_a_reward_changes():
     assert before != after
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_records_the_canonical_group(tmp_path):
     manifest = build_manifest(
         write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
@@ -148,6 +150,7 @@ def test_manifest_records_the_canonical_group(tmp_path):
     assert [row["sampling_seed"] for row in group["rows"]] == [1000, 1001, 1002, 1003]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_records_advantages_consistent_with_repository_math(tmp_path):
     manifest = build_manifest(
         write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
@@ -159,6 +162,7 @@ def test_manifest_records_advantages_consistent_with_repository_math(tmp_path):
     assert manifest["group"]["reward_std_population"] == pytest.approx(0.4330127018922193)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_pins_model_and_execution_constraints(tmp_path):
     manifest = build_manifest(
         write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
@@ -179,6 +183,7 @@ def test_manifest_pins_model_and_execution_constraints(tmp_path):
     assert execution["kl_status"] == "NOT_APPLICABLE_CURRENT_IMPLEMENTATION"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_is_labelled_newly_generated(tmp_path):
     manifest = build_manifest(
         write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
@@ -188,6 +193,7 @@ def test_manifest_is_labelled_newly_generated(tmp_path):
     assert manifest["generated_utc"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_records_the_absent_analysis_json_as_absent(tmp_path):
     manifest = build_manifest(
         write_trace(tmp_path, make_rows()), training_traces_path=write_private_trace(tmp_path, make_rows())
@@ -201,6 +207,7 @@ def test_manifest_records_the_absent_analysis_json_as_absent(tmp_path):
     assert "NOT reconstructed" in record["note"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_manifest_records_rollouts_file_digest_and_line_count(tmp_path):
     path = write_trace(tmp_path, make_rows())
     manifest = build_manifest(path, training_traces_path=write_private_trace(tmp_path, make_rows()))

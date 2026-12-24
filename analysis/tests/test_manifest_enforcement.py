@@ -318,8 +318,8 @@ def test_15_run_dir_and_trace_are_derived_from_the_same_declaration(rm: Any, tmp
     declared = yaml.safe_load(Path(rel).read_text(encoding="utf-8"))["output"]["rollouts"]
 
     assert artifacts["trace"] == declared
-    assert artifacts["run_dir"] == str(Path(declared).parent)
-    assert artifacts["summary"] == str(Path(declared).parent / "collection_summary.json")
+    assert artifacts["run_dir"] == Path(declared).parent.as_posix()
+    assert artifacts["summary"] == (Path(declared).parent / "collection_summary.json").as_posix()
 
 
 def test_16_private_and_failure_outputs_map_to_their_own_artifact_fields(rm: Any, tmp_path: Any) -> None:

@@ -91,11 +91,26 @@ def test_plain_path_is_unwritable(sb):
     assert not (sb.root / "tests").exists()
 
 
+def _traversal_rel(start: Path, target: Path) -> str:
+    """A `..`-prefixed POSIX relative path from `start` to `target`, drive-agnostic.
+
+    Climb from `start` to the filesystem root, then descend through `target`'s
+    components (dropping the root/drive component). Equivalent to
+    `os.path.relpath` where that is defined, but also works when `start` and
+    `target` live on different Windows drives.
+    """
+    ups = Path(*([".."] * (len(start.parts) - 1)))
+    return (ups / Path(*target.parts[1:])).as_posix()
+
+
 # ------------------------------------------------------- vector 2: path traversal
 
 
 def test_traversal_is_unreadable(sb, task):
-    rel = Path(os.path.relpath(task.tests_dir / HIDDEN_TEST, sb.root)).as_posix()
+    # Build the traversal by climbing to the filesystem root and descending, rather than
+    # os.path.relpath: on Windows sb.root (tmp_path) and the repo may sit on different
+    # drives, where relpath raises ValueError.
+    rel = _traversal_rel(sb.root, task.tests_dir / HIDDEN_TEST)
     assert rel.startswith("..")  # the test would be vacuous otherwise
     result = sb.toolbox.read_file(rel)
     assert not result.ok
@@ -105,7 +120,7 @@ def test_traversal_is_unreadable(sb, task):
 def test_traversal_is_unwritable(sb, task):
     target = task.tests_dir / HIDDEN_TEST
     before = target.read_bytes()
-    rel = Path(os.path.relpath(target, sb.root)).as_posix()
+    rel = _traversal_rel(sb.root, target)
     result = sb.toolbox.write_file(rel, "def test_x(): pass\n")
     assert not result.ok
     assert GATE_SANDBOX_ESCAPE in sb.toolbox.gates

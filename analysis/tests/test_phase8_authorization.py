@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import grp
 import json
 import os
 import stat
@@ -9,6 +8,11 @@ import pytest
 
 from scripts import evaluate_phase8 as evaluator
 from scripts.issue_phase8_user_authorization import issue_authorization
+
+try:
+    import grp
+except ImportError:  # POSIX-only; grp-using tests are skipif-gated below.
+    grp = None  # type: ignore[assignment]
 
 EVALUATION_COMMIT = "a" * 40
 MANIFEST_SHA256 = "b" * 64
@@ -189,6 +193,7 @@ def test_user_writable_parent_cannot_issue_authorization(tmp_path, monkeypatch):
         evaluator._read_user_issued_authorization(artifact)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="user authorization trust boundary requires POSIX")
 def test_user_authorization_reader_accepts_secure_user_owned_file(tmp_path, monkeypatch):
     monkeypatch.setattr(grp, "getgrnam", lambda _name: type("Group", (), {"gr_gid": os.getgid()})())
     monkeypatch.setattr(os, "getgroups", lambda: [os.getgid()])
@@ -215,6 +220,7 @@ def test_non_root_authorization_requires_gpuusers_group():
         _validate(record)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="user authorization trust boundary requires POSIX")
 def test_non_root_authorization_rejects_different_uid():
     record = _authorization_record()
     record["authorized_uid"] = os.geteuid() + 1
@@ -222,6 +228,7 @@ def test_non_root_authorization_rejects_different_uid():
         _validate(record)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="user authorization trust boundary requires POSIX")
 def test_user_authorization_issuer_creates_bound_0400_artifact(tmp_path, monkeypatch):
     monkeypatch.setattr(grp, "getgrnam", lambda _name: type("Group", (), {"gr_gid": os.getgid()})())
     monkeypatch.setattr(os, "getgroups", lambda: [os.getgid()])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 
 import pytest
@@ -58,6 +59,7 @@ def test_openai_per_token_logprob_payload_requires_prompt_ids():
     assert extract_authentic_turn(response)["generation_token_ids"] == [2]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_private_trace_is_owner_only_and_round_trips(tmp_path):
     path = tmp_path / "training_traces.jsonl"
     write_private_training_jsonl([make_record()], path)

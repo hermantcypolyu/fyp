@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -59,6 +60,7 @@ class FakeAdapter:
         return SimpleNamespace(request_output=request)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private evidence requires POSIX descriptor-relative no-follow access")
 def test_smoke_harness_uses_two_arm_repeated_generations_without_rollouts(monkeypatch, tmp_path):
     evaluator = smoke.evaluator
     auth = tmp_path / "smoke.json"

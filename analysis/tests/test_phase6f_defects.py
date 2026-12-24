@@ -20,6 +20,7 @@ a GPU: the tests build the objects the collector builds and inspect them.
 from __future__ import annotations
 
 import json
+import os
 import stat
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
@@ -133,6 +134,7 @@ def _row(rollout_id: str = "r0", *, reward: float = 0.0, termination: str = "com
 # ------------------------------------------------------- defect 1: persist, then judge
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_uniform_batch_is_persisted_before_the_guard_can_raise(tmp_path: Path) -> None:
     """The guard must never be the thing that destroys the evidence it objects to.
 
@@ -153,6 +155,7 @@ def test_uniform_batch_is_persisted_before_the_guard_can_raise(tmp_path: Path) -
     assert Path(persisted["private_path"]).is_file()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_persistence_counts_are_read_back_from_disk(tmp_path: Path) -> None:
     """`evidence_persisted` is a claim about disk, so it is measured from disk."""
     cfg = _cfg_at(tmp_path)
@@ -166,6 +169,10 @@ def test_persistence_counts_are_read_back_from_disk(tmp_path: Path) -> None:
     assert len(Path(persisted["rollouts_path"]).read_text(encoding="utf-8").splitlines()) == 1
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="evidence persistence fsync requires the r+b fix in provenance-pinned scripts/collect_baseline_rollouts.py",
+)
 def test_a_row_count_mismatch_is_an_error_not_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A sidecar describing a different number of rollouts cannot be joined to the public rows.
 
@@ -216,7 +223,7 @@ def test_config_remains_frozen_after_an_override() -> None:
 def test_tokenizer_override_reaches_the_config_it_claims_to_change() -> None:
     """The flag existed in Phase 6E but crashed before it could take effect."""
     cfg = _with_overrides(BaselineConfig.load(), tokenizer_path="/tmp/some-tokenizer")
-    assert str(cfg.tokenizer_path) == "/tmp/some-tokenizer"
+    assert cfg.tokenizer_path == Path("/tmp/some-tokenizer")
 
 
 def test_an_unregistered_override_is_rejected() -> None:
@@ -328,6 +335,7 @@ def test_collected_row_telemetry_validates_against_the_schema() -> None:
 # ------------------------------------- defect 4b: the private sidecar is created 0600
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_private_log_is_created_with_owner_only_permissions(tmp_path: Path) -> None:
     """A private log holds tool calls and raw transcripts; group and other must never read it."""
     path = tmp_path / "private.jsonl"
@@ -335,6 +343,7 @@ def test_private_log_is_created_with_owner_only_permissions(tmp_path: Path) -> N
     assert stat.S_IMODE(path.stat().st_mode) == PRIVATE_MODE
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_resuming_a_private_log_narrows_a_permissive_file(tmp_path: Path) -> None:
     """A file that already exists with wider permissions must be narrowed, not inherited."""
     path = tmp_path / "private.jsonl"
@@ -345,6 +354,7 @@ def test_resuming_a_private_log_narrows_a_permissive_file(tmp_path: Path) -> Non
     assert stat.S_IMODE(path.stat().st_mode) == PRIVATE_MODE
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_appending_keeps_the_permissions_private(tmp_path: Path) -> None:
     """Append is the resume path, and it must not reopen the file with default permissions."""
     path = tmp_path / "private.jsonl"
@@ -354,6 +364,7 @@ def test_appending_keeps_the_permissions_private(tmp_path: Path) -> None:
     assert len(path.read_text(encoding="utf-8").splitlines()) == 2
 
 
+@pytest.mark.skipif(os.name != "posix", reason="owner-only permission narrowing uses os.fchmod (POSIX-only)")
 def test_private_log_fails_closed_if_permissions_cannot_be_narrowed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

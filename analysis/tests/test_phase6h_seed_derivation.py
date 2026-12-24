@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -462,6 +463,7 @@ def test_resume_refuses_another_runs_rows(tmp_path: Path) -> None:
         _load_persisted(cfg)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="read-only chmod reopen semantics are POSIX-specific")
 def test_resume_repairs_a_truncated_tail_line(tmp_path: Path) -> None:
     """An interrupted append is the one recoverable shape, and it is repaired on disk.
 
@@ -485,6 +487,7 @@ def test_resume_repairs_a_truncated_tail_line(tmp_path: Path) -> None:
     assert [json.loads(line) for line in repaired.decode("utf-8").splitlines()] == [good]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="read-only chmod reopen semantics are POSIX-specific")
 def test_resumed_append_leaves_a_fully_parseable_file(tmp_path: Path) -> None:
     """The whole point of the repair: appending the re-sampled rollout stays parseable."""
     cfg = _cfg(tmp_path)

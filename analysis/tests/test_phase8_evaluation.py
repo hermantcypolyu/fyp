@@ -7,6 +7,8 @@ import pytest
 from analysis.phase8_evaluation import (
     BASE_MODEL_NAME,
     BASE_MODEL_REVISION,
+    CHECKPOINT_RELATIVE,
+    PHASE7_MANIFEST_RELATIVE,
     Phase8IncompleteError,
     Phase8ProtocolError,
     build_seed_schedule,
@@ -21,7 +23,14 @@ from analysis.phase8_evaluation import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _require_phase7_evidence(*relative_paths: str) -> None:
+    missing = [rel for rel in relative_paths if not (REPO_ROOT / rel).exists()]
+    if missing:
+        pytest.skip(f"Phase 7 evidence absent on this checkout: {missing}")
+
+
 def test_phase7_artifacts_and_allowlist() -> None:
+    _require_phase7_evidence(PHASE7_MANIFEST_RELATIVE)
     allowlist, _benchmark_hash = build_train_validation_allowlist(REPO_ROOT)
     assert len(allowlist) == 25
     assert "bugfix_offbyone_pagination" not in allowlist
@@ -29,6 +38,7 @@ def test_phase7_artifacts_and_allowlist() -> None:
 
 
 def test_dual_arms_share_exact_base_revision() -> None:
+    _require_phase7_evidence(PHASE7_MANIFEST_RELATIVE, CHECKPOINT_RELATIVE)
     arms = phase8_arms(REPO_ROOT)
     assert set(arms) == {"base_3b", "phase7_lora_3b"}
     assert arms["base_3b"].model_name == BASE_MODEL_NAME
