@@ -1,3 +1,5 @@
+> **Status:** DIAGNOSTIC-ONLY — Phase 6L controlled capacity diagnostic. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 6L — Controlled Model-Capacity Diagnostic (1.5B → 3B)
 
 **Status:** DIAGNOSTIC ONLY — not a Phase 6 sub-phase, not training evidence, and it does not open Phase 7.

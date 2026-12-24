@@ -1,3 +1,5 @@
+> **Status:** NOT-EXECUTED — A5000 carry-forward items — never executed. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # A5000 carry-forward — what has never executed on this machine
 
 Everything in this repository was built on **Windows**, against a CPU-only venv, with no

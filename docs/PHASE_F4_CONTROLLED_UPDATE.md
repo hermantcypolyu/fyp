@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase F4 controlled update — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase F4 Controlled GRPO-Style LoRA Update
 
 ## Status and scope

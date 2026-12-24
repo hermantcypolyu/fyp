@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase F3 optimizer smoke — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase F3 Optimizer-Step Smoke Verification
 
 ## Status

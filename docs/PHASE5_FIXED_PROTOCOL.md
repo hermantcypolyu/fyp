@@ -1,3 +1,5 @@
+> **Status:** CURRENT — Fixed experiment protocol. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 5 — The fixed experiment protocol
 
 **Status: the protocol is written down and pinned. Nothing here has been executed.**

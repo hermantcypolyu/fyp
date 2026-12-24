@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Trajectory schema audit — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Trajectory schema audit (Phase 2.2)
 
 Status: **audit stage**. This document compares what `analysis/trace_schema.json` records today

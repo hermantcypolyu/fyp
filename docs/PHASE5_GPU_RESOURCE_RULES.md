@@ -1,3 +1,5 @@
+> **Status:** CURRENT — GPU resource rules. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 5.3 — GPU resource rules
 
 **Status: a rulebook being executed for the first time.** The rules below were written on a

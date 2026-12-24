@@ -1,3 +1,5 @@
+> **Status:** NOT-EXECUTED — Phase 6B smoke protocol — prepared, never executed. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 6B smoke protocol — prepared, NOT executed
 
 **Status: PREPARED ONLY.** Nothing in this document has been run. Phase 6B was scoped as

@@ -1,3 +1,5 @@
+> **Status:** CURRENT — Pinned third-party versions. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Pinned third-party versions
 
 Both stacks are pre-1.0 and move fast. Every line of code in this repo that touches them was

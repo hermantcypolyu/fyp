@@ -1,3 +1,5 @@
+> **Status:** CURRENT — Task authoring guide. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Writing a task
 
 This guide is meant to be sufficient on its own. If you follow it end to end you will

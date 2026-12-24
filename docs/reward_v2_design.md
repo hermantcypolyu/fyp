@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — reward_v2 design — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # `reward_v2` — design and component audit
 
 - **Status:** A (correctness) and B (progress) implemented; C and D designed and **not shipped**

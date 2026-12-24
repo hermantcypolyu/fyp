@@ -1,3 +1,5 @@
+> **Status:** DIAGNOSTIC-ONLY — Phase 6J diagnostic experiment. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 6J — workspace-path remediation comparison
 
 A single controlled A/B against the Phase 6I diagnostic smoke. One lever changes: the

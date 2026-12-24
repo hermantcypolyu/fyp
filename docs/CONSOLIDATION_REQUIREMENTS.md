@@ -1,7 +1,9 @@
+> **Status:** CURRENT — Consolidation requirements (FINAL/APPROVED). See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Project Consolidation Requirements Document
 
 **Project:** RL of Small Coding Agents with Verifiable Rewards
-**Status:** DRAFT — awaiting explicit approval by the project owner. **Not an implementation authorization.**
+**Status:** FINAL / APPROVED — approved by the project owner (Gate 1). **Not an implementation authorization** beyond the separately authorized commit.
 **Date:** 2026-12-24
 **Sources:** Grilling decisions Q1–Q23 (all agreed) and the Master Project Roadmap P0–P6.
 **Baseline inspected (read-only):** branch `phase8-astra-v3-integration`, HEAD `fdda74a`; one pre-existing uncommitted modification (`analysis/context_budget.py`) was present and must not be stashed, committed, replaced, or cleaned up until the explicit technical review in R1 (§10) is complete and its disposition is separately approved.

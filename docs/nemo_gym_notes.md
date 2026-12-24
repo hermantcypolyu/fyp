@@ -1,3 +1,5 @@
+> **Status:** CURRENT — NeMo Gym notes. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # NeMo Gym: how it actually works, and how we plug into it
 
 Everything below was read out of a real checkout. **Nothing here is from memory** (spec §1.3).

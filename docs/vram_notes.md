@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — VRAM notes — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # VRAM notes
 
 **Status: incomplete by design.** Every NVIDIA figure below is marked either **MEASURED**

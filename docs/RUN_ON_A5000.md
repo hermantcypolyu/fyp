@@ -1,3 +1,5 @@
+> **Status:** CURRENT — Running on an RTX A5000. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Running this repository on an RTX A5000
 
 Ordered runbook for the first session on the training box. Follow it top to bottom;

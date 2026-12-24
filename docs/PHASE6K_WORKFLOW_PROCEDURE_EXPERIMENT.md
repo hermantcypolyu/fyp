@@ -1,3 +1,5 @@
+> **Status:** DIAGNOSTIC-ONLY — Phase 6K diagnostic experiment. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 6K — final behavioural remediation comparison
 
 The third and last experiment in a three-run diagnostic series on the same task,

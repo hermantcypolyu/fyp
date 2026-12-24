@@ -1,3 +1,5 @@
+> **Status:** CURRENT — Current project status snapshot. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Current Project Status
 
 **Last updated:** 2026-11-03

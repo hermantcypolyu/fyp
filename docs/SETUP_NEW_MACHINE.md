@@ -1,3 +1,5 @@
+> **Status:** CURRENT — New-machine setup. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Setting up on a new machine
 
 Cold start to a verified benchmark in five steps, then the extra work a Linux/GPU box needs.

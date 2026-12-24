@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Code walkthrough. See [`docs/INDEX.md`](../INDEX.md) for the authoritative index.
+
 # Pipeline Demo — Code Walkthrough
 
 **Research question.** Can multi-component verifiable rewards, combined with GRPO and LoRA,

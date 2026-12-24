@@ -1,3 +1,5 @@
+> **Status:** CURRENT — Training readiness handoff. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Training readiness — the handoff doc
 
 Written for someone with no memory of this build.

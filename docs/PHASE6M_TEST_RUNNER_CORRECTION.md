@@ -1,3 +1,5 @@
+> **Status:** DIAGNOSTIC-ONLY — Phase 6M test-runner correction diagnostic. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 6M — Test-Runner Environment Correction and Diagnostic Rerun
 
 **Status:** DIAGNOSTIC ONLY — not training evidence, does not open Phase 7.

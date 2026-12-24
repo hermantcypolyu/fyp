@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase 6F defect remediation — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 6F — correcting the defects the Phase 6E diagnostic smoke exposed
 
 Phase 6E was a diagnostic smoke: four rollouts over one task, run with `--allow-uniform`

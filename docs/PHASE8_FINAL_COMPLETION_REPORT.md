@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase 8 final completion report — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 8 v3 Final Completion Report
 
 ## Scope

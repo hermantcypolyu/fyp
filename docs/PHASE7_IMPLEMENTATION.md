@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase 7 implementation handoff — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 7 implementation handoff
 
 Phase 7 uses two input artifacts. `rollouts.jsonl` remains the public v3 trace

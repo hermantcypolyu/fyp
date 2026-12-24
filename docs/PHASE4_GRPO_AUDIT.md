@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase 4 GRPO audit — evidence, do not edit. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 4 — GRPO implementation audit
 
 Audited 2026-11-04 against `docs/CURRENT_PROJECT_STATUS.md` §4. Every claim below is

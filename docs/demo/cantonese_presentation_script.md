@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Presentation script. See [`docs/INDEX.md`](../INDEX.md) for the authoritative index.
+
 # 廣東話講稿：跟住 Code Walkthrough 介紹 Pipeline
 
 > 呢份講稿按 [`code_walkthrough.md`](./code_walkthrough.md) 嘅次序編排。你可以一邊讀每節，一邊展示同一節提到嘅程式碼。對象係第一次認識本 project 嘅聽眾；建議時間約 8 至 10 分鐘。

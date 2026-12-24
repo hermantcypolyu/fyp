@@ -1,3 +1,5 @@
+> **Status:** HISTORICAL — Phase 8A readiness report — evidence. See [`docs/INDEX.md`](INDEX.md) for the authoritative index.
+
 # Phase 8A Readiness Report
 
 ## Status
