@@ -480,11 +480,7 @@ def test_10_the_phase6i_evidence_is_byte_identical(rm: Any, run_dir: str, expect
 
 def test_10b_the_launcher_refuses_every_failed_preflight_manifest(gate: Any) -> None:
     """The recorded failures stay failures: no manifest on disk may be launched from."""
-    missing = [
-        run_dir
-        for run_dir in PHASE6I_RUNS
-        if not (REPO_ROOT / run_dir / "manifest.json").is_file()
-    ]
+    missing = [run_dir for run_dir in PHASE6I_RUNS if not (REPO_ROOT / run_dir / "manifest.json").is_file()]
     if missing:
         pytest.skip(f"Phase 6I evidence absent in this checkout: {missing}")
     for run_dir in PHASE6I_RUNS:
