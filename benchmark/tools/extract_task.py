@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# STATUS: HISTORICAL — B1/B2 task-mining utility; historical research evidence (C7).
 """Turn a real bug-fix commit into a task skeleton.
 
 Given a repository and the SHA of a commit that fixed a bug, this extracts three

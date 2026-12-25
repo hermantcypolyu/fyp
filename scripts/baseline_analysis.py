@@ -1,3 +1,4 @@
+# STATUS: HISTORICAL — Phase 6.3 baseline analysis; historical research evidence (C7).
 """Phase 6.3 - baseline analysis over the collected rollout trace.
 
 Reads `results/raw/phase6_baseline_1p5b/rollouts.jsonl` (v3 trace rows) and computes every

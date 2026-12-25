@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# STATUS: HISTORICAL — Phase 6 manifest-gated launcher; historical research evidence (C7).
 """Run a repository script under the *serving* virtualenv, safely.
 
 Why this exists

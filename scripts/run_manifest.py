@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# STATUS: HISTORICAL — Phase 5.2/6 run-identity manifest generator; historical research evidence (C7).
 """Generate the manifest that every experiment run must carry. Phase 5.2.
 
 A result is only reproducible if the thing that produced it can be named. This script

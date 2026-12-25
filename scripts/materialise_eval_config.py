@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# STATUS: HISTORICAL — Phase 6/7 eval-config materialisation; historical research evidence (C7).
 """Materialise an eval config overlay onto its base, and record what the run will use.
 
 Why this exists. `scripts/collect_baseline_rollouts.py` loads exactly ONE file via

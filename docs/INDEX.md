@@ -70,3 +70,56 @@
 | [`0007-multi-turn-rollout-adapter-and-unscorable-rollouts.md`](decisions/0007-multi-turn-rollout-adapter-and-unscorable-rollouts.md) | Accepted | Multi-turn rollout adapter; unscorable rollouts |
 | [`0008-phase-7-uses-3b-not-1p5b.md`](decisions/0008-phase-7-uses-3b-not-1p5b.md) | Accepted | Phase 7 uses the pinned 3B arm, not 1.5B |
 | [`0009-r1-context-budget-v2-reverted.md`](decisions/0009-r1-context-budget-v2-reverted.md) | Accepted | R1: context_budget v2 reverted; frozen v1 authoritative |
+
+## Script classification (C7)
+
+Status taxonomy: `CURRENT / HISTORICAL / DIAGNOSTIC-ONLY / UNCLASSIFIED`.
+HISTORICAL does not mean obsolete, deletable, or unsupported as historical
+research evidence. HISTORICAL and DIAGNOSTIC-ONLY files in this section carry
+a one-line `# STATUS:` header; UNCLASSIFIED files carry no header. Provenance-
+bound scripts are not header-modified (see notes). Classifications adopted
+under owner authorization (C7).
+
+### `scripts/`
+
+| Script | Status | Note |
+|---|---|---|
+| [`__init__.py`](../scripts/__init__.py) | CURRENT | Package marker |
+| [`_author_batch1.py`](../scripts/_author_batch1.py) | HISTORICAL | One-off held-out task authoring |
+| [`baseline_analysis.py`](../scripts/baseline_analysis.py) | HISTORICAL | Phase 6.3 baseline analysis |
+| [`build_gym_dataset.py`](../scripts/build_gym_dataset.py) | UNCLASSIFIED | No header — owner decision pending (generates `benchmark/data/*.jsonl`, no script-level callers found) |
+| [`build_phase7_input_manifest.py`](../scripts/build_phase7_input_manifest.py) | HISTORICAL | Phase 7 input manifest generator; header deferred — provenance-bound |
+| [`capture_hardware.py`](../scripts/capture_hardware.py) | CURRENT | New-machine setup utility |
+| [`check_heldout_seal.py`](../scripts/check_heldout_seal.py) | CURRENT | `make check` gate |
+| [`check_import_boundaries.py`](../scripts/check_import_boundaries.py) | CURRENT | `make check` gate |
+| [`check_nemo_gym_install.py`](../scripts/check_nemo_gym_install.py) | CURRENT | NeMo Gym install proof |
+| [`check_security.py`](../scripts/check_security.py) | CURRENT | `make check` gate |
+| [`collect_baseline_rollouts.py`](../scripts/collect_baseline_rollouts.py) | HISTORICAL | Phase 6.2 baseline collector; header deferred — provenance-bound |
+| [`evaluate_phase8.py`](../scripts/evaluate_phase8.py) | CURRENT | Phase 8 entry point |
+| [`execution_gate.py`](../scripts/execution_gate.py) | HISTORICAL | Phase 6 run-identity gate |
+| [`issue_phase8_user_authorization.py`](../scripts/issue_phase8_user_authorization.py) | CURRENT | Phase 8 authorization artifact |
+| [`materialise_eval_config.py`](../scripts/materialise_eval_config.py) | HISTORICAL | Phase 6/7 eval-config materialisation |
+| [`phase8_cpu_preflight.py`](../scripts/phase8_cpu_preflight.py) | CURRENT | `make check` gate (Phase 8 CPU preflight) |
+| [`phase8_gpu0_smoke.py`](../scripts/phase8_gpu0_smoke.py) | CURRENT | Phase 8 GPU smoke (opt-in) |
+| [`reward_distribution.py`](../scripts/reward_distribution.py) | DIAGNOSTIC-ONLY | Offline `reward_v1`/`reward_v2` comparison |
+| [`run_in_serving_env.py`](../scripts/run_in_serving_env.py) | HISTORICAL | Phase 6 manifest-gated launcher |
+| [`run_manifest.py`](../scripts/run_manifest.py) | HISTORICAL | Phase 5.2/6 run-identity manifest generator |
+| [`run_optimizer_smoke.py`](../scripts/run_optimizer_smoke.py) | HISTORICAL | Phase 7 one-step GRPO+LoRA feasibility smoke |
+| [`score_process_rewards.py`](../scripts/score_process_rewards.py) | CURRENT | Process-reward scoring helper |
+| [`smoke_one_task.py`](../scripts/smoke_one_task.py) | CURRENT | `make smoke` / `make smoke-gym` |
+| [`verify_gold_patches.py`](../scripts/verify_gold_patches.py) | CURRENT | `make verify-gold` |
+| [`verify_swe_gym_pilot.py`](../scripts/verify_swe_gym_pilot.py) | CURRENT | SWE-Gym pilot verification |
+
+### `benchmark/tools/`
+
+| Script | Status | Note |
+|---|---|---|
+| [`__init__.py`](../benchmark/tools/__init__.py) | CURRENT | Package marker |
+| [`extract_task.py`](../benchmark/tools/extract_task.py) | HISTORICAL | B1/B2 task-mining utility |
+| [`globs.py`](../benchmark/tools/globs.py) | CURRENT | Shared glob helpers |
+| [`make_gold_patch.py`](../benchmark/tools/make_gold_patch.py) | CURRENT | `make gold-patches` |
+| [`mine_commits.py`](../benchmark/tools/mine_commits.py) | HISTORICAL | B1/B2 task-mining utility |
+| [`new_task.py`](../benchmark/tools/new_task.py) | CURRENT | `make new-task` |
+| [`patch_utils.py`](../benchmark/tools/patch_utils.py) | CURRENT | Shared patch helpers |
+| [`task_loader.py`](../benchmark/tools/task_loader.py) | CURRENT | Task loading / test execution |
+| [`trim_module.py`](../benchmark/tools/trim_module.py) | HISTORICAL | B1/B2 task-mining utility |

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# STATUS: HISTORICAL — B1/B2 task-mining utility; historical research evidence (C7).
 """Find real bug-fix commits worth inverting into benchmark tasks.
 
 AGENT_BUILD_SPEC 5.3 wants at least half the corpus to carry `source: real_repo`, because

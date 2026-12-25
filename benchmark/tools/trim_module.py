@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# STATUS: HISTORICAL — B1/B2 task-mining utility; historical research evidence (C7).
 """Reduce an extracted module to the definitions a task actually needs.
 
 Real modules are bigger than a task repo should be. `humanize/number.py` is 600 lines

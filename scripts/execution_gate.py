@@ -1,3 +1,4 @@
+# STATUS: HISTORICAL — Phase 6 run-identity execution gate; historical research evidence (C7).
 """The gate a manifest must pass before any rollout is allowed to start.
 
 Why this is separate from `run_manifest.py`

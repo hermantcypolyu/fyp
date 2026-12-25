@@ -1,3 +1,4 @@
+# STATUS: HISTORICAL — Phase 7 one-step GRPO+LoRA feasibility smoke; historical research evidence (C7).
 """Phase 7 one-step GRPO + LoRA feasibility smoke for a 3B coding model.
 
 This script is deliberately small and trainer-independent. It proves that:

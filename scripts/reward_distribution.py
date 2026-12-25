@@ -1,3 +1,4 @@
+# STATUS: DIAGNOSTIC-ONLY — offline reward_v1/v2 comparison over historical rollouts (C7).
 """Score existing rollouts under `reward_v1` and `reward_v2` and compare the two distributions.
 
 This answers one question before any GPU time is spent: **does adding a progress component

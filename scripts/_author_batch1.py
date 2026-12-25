@@ -1,3 +1,4 @@
+# STATUS: HISTORICAL — one-off held-out task authoring; historical research evidence (C7).
 import shutil
 from datetime import date
 from pathlib import Path
