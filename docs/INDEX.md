@@ -14,6 +14,7 @@
 | [`CURRENT_PROJECT_STATUS.md`](CURRENT_PROJECT_STATUS.md) | CURRENT | Current project status snapshot (dated; verify against `AGENTS.md`) |
 | [`TRAINING_READINESS.md`](TRAINING_READINESS.md) | CURRENT | Training readiness handoff; GRPO label: FEASIBILITY-PROVEN, NOT PRODUCTION-READY |
 | [`MODULE_BOUNDARIES.md`](MODULE_BOUNDARIES.md) | CURRENT | Module responsibility matrix and import-boundary policy (enforced by `scripts/check_import_boundaries.py`) |
+| [`CONFIGURATION_GOVERNANCE.md`](CONFIGURATION_GOVERNANCE.md) | CURRENT | Configuration classification, frozen registry, pinning/path/overlay policy (Q16) |
 | [`PHASE5_FIXED_PROTOCOL.md`](PHASE5_FIXED_PROTOCOL.md) | CURRENT | Fixed experiment protocol governing evaluation |
 | [`PHASE5_GPU_RESOURCE_RULES.md`](PHASE5_GPU_RESOURCE_RULES.md) | CURRENT | GPU resource rules |
 | [`SETUP_NEW_MACHINE.md`](SETUP_NEW_MACHINE.md) | CURRENT | Setting up on a new machine |

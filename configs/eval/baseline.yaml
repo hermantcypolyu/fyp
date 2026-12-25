@@ -1,6 +1,15 @@
 # Baseline evaluation — the pre-RL control arm
 #
 # ############################################################################
+# ##  STATUS: SUPERSEDED.                                                    ##
+# ##  This is the pre-Phase-6 design of the control arm. It was never       ##
+# ##  executed. The executed control arm is                                 ##
+# ##  configs/eval/baseline_phase6.yaml (see its `supersedes_gaps_in`       ##
+# ##  field). Retained unchanged for provenance; do not use as the live     ##
+# ##  evaluation config. Label added in C9 (configuration governance).      ##
+# ############################################################################
+#
+# ############################################################################
 # ##  STATUS: NEVER EXECUTED.                                               ##
 # ##  No evaluation sweep has been run. This describes the control arm the  ##
 # ##  RL result will be compared against.                                   ##

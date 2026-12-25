@@ -76,6 +76,8 @@ authorization, one commit at a time.
   NOT-EXECUTED`). This file links only to `CURRENT` documents and ADRs.
 - `HANDOFF.md` and `PROGRESS.md` are **ephemeral status snapshots**, not
   specifications. Decisions go only to ADRs in `docs/decisions/`.
+- `docs/CONFIGURATION_GOVERNANCE.md` — configuration classification, frozen
+  registry, and modification rules (Q16).
 - The original build spec is archived as HISTORICAL at
   `docs/archive/AGENT_BUILD_SPEC.md` (C8). It is not authoritative; this file
   and the ADRs prevail.
