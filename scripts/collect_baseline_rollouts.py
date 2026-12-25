@@ -1875,7 +1875,7 @@ def _persist_evidence(
     secure_write_private_log(private_path, private)
 
     for path in (rollouts_path, private_path):
-        with path.open("rb") as handle:
+        with path.open("r+b") as handle:
             os.fsync(handle.fileno())
 
     public_lines = sum(1 for _ in rollouts_path.open(encoding="utf-8"))

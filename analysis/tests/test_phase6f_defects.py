@@ -169,10 +169,6 @@ def test_persistence_counts_are_read_back_from_disk(tmp_path: Path) -> None:
     assert len(Path(persisted["rollouts_path"]).read_text(encoding="utf-8").splitlines()) == 1
 
 
-@pytest.mark.skipif(
-    os.name != "posix",
-    reason="evidence persistence fsync requires the r+b fix in provenance-pinned scripts/collect_baseline_rollouts.py",
-)
 def test_a_row_count_mismatch_is_an_error_not_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A sidecar describing a different number of rollouts cannot be joined to the public rows.
 

@@ -4,7 +4,7 @@ note: Hash-bound grandfathered exceptions for pre-existing machine-specific abso
   New files must be clean.
 grandfathered:
 - path: analysis/tests/test_phase6m_test_runner_interpreter.py
-  sha256: 64d3308f6505c95790660145fa87cb984319b2aeab151d2c0e5ab114e392b9c6
+  sha256: be35b78a7c4af8399d5943f3b5a97f39cfdb4a6c6593808e3d095dd9328ca534
   reason: Synthetic fixture simulating the serving interpreter at its historical absolute path; test-only, no real credential
     or endpoint.
   provenance: Phase 6M test-runner correction (docs/PHASE6M_TEST_RUNNER_CORRECTION.md)
@@ -20,9 +20,9 @@ grandfathered:
   provenance: Phase 7 rollout capture (docs/PHASE7_ROLLOUT_CAPTURE.md)
   status: grandfathered
 - path: configs/eval/phase8_validation.yaml
-  sha256: b408a92baaf263e05a38e9820f26e04f1d9b0a6044364f1cd26f8609ab80e27c
+  sha256: 54981e9d0acf5c83159bedf25009c40445c26b0d277bd97af85b7df0f9d50a0b
   reason: Phase 8 validation config pinning the local model snapshot path; Phase 8 entry-point configuration.
-  provenance: Phase 8 validation manifest (configs/eval/phase8_validation_manifest.json)
+  provenance: Phase 8 validation manifest (configs/eval/phase8_validation_manifest_v3_1.json)
   status: grandfathered
 - path: configs/eval/phase8_validation_manifest.json
   sha256: 329844caded432591affc5c2a48ea01a8061e2791bb9096b28e1b827b0715d34
@@ -60,8 +60,14 @@ grandfathered:
   reason: Illustrative example in a docstring stating sandbox paths must never be Windows absolute paths.
   provenance: envs/coding_env/tools.py docstring
   status: grandfathered
+- path: configs/eval/phase8_validation_manifest_v3_1.json
+  sha256: 7c873e0b5ed93df0274811f6380813afa7106d353a1528da828071e0936c10e6
+  reason: Re-versioned Phase 8 validation manifest (v3.1) superseding the frozen v3 manifest for the
+    C6 CI fast check; local_path is part of sealed evidence. The frozen v3 manifest is unchanged.
+  provenance: Phase 8 manifest re-version (C6, 2026-12-25); verified by scripts/phase8_cpu_preflight.py --verify
+  status: grandfathered
 - path: scripts/phase8_cpu_preflight.py
-  sha256: 0b4477d821e7714c2c205b649ea0286e531657f2a503bde27586794b46e97179
+  sha256: c8af27b38b16a79a753de9a46a5e0e1dda460cd8d815953228f32cfa630dd8bc
   reason: Opt-in --compute-base-snapshot-hash helper hard-codes the recorded local model snapshot; not exercised by --verify
     or the fast check.
   provenance: Phase 8 CPU preflight

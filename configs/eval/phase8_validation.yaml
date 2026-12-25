@@ -57,7 +57,7 @@ episode:
 tasks:
   split: train
   heldout_enabled: false
-  manifest: configs/eval/phase8_validation_manifest.json
+  manifest: configs/eval/phase8_validation_manifest_v3_1.json
 
 guards:
   cpu_preflight_no_model_load: true

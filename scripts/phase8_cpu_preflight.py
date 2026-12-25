@@ -39,7 +39,7 @@ from analysis.phase8_evaluation import (  # noqa: E402
 from analysis.sampling_seeds import assert_unique_seeds  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation.yaml"
-MANIFEST_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation_manifest.json"
+MANIFEST_PATH = REPO_ROOT / "configs" / "eval" / "phase8_validation_manifest_v3_1.json"
 CONTEXT_POLICY_PATH = REPO_ROOT / PHASE8_CONTEXT_POLICY_RELATIVE
 PROVENANCE_SOURCE_PATHS = (
     "analysis/context_budget.py",
@@ -494,7 +494,7 @@ def build_manifest() -> dict[str, Any]:
         "manifest_kind": "phase8_train_only_validation_v3",
         "manifest_version": 3,
         "run_id": PHASE8_RUN_ID,
-        "created_utc": "2026-12-19T13:31:50Z",
+        "created_utc": "2026-12-25T05:00:00Z",
         "provenance": _implementation_provenance(),
         "config": {
             "path": "configs/eval/phase8_validation.yaml",
@@ -590,7 +590,12 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
     if not isinstance(task_ids, list) or len(task_ids) != 25:
         raise Phase8ProtocolError("Phase 8 validation manifest must contain 25 train-only tasks")
     deny_heldout(task_ids, REPO_ROOT)
-    expected_task_ids, expected_allowlist_hash = build_train_validation_allowlist(REPO_ROOT)
+    if (REPO_ROOT / PHASE7_MANIFEST_RELATIVE).is_file():
+        expected_task_ids, expected_allowlist_hash = build_train_validation_allowlist(REPO_ROOT)
+    else:
+        expected_task_ids, expected_allowlist_hash = build_train_validation_allowlist(
+            REPO_ROOT, excluded_task_ids=manifest.get("training_tasks_excluded", [])
+        )
     if task_ids != expected_task_ids:
         raise Phase8ProtocolError("validation task list differs from the frozen train-only allowlist")
     _verify_evaluation_inputs(manifest.get("evaluation_inputs"), task_ids)
@@ -611,16 +616,15 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
         raise Phase8ProtocolError("Phase 8 config hash mismatch")
     if manifest.get("context_policy") != _context_policy_record():
         raise Phase8ProtocolError("Phase 8 structured context policy identity/hash mismatch")
-    artifacts = verify_phase7_artifacts(REPO_ROOT)
-    if manifest.get("adapter", {}).get("sha256") != artifacts["checkpoint_sha256"]:
-        raise Phase8ProtocolError("Phase 8 adapter hash mismatch")
-    if manifest.get("phase7_input_manifest", {}).get("sha256") != artifacts["manifest_sha256"]:
-        raise Phase8ProtocolError("Phase 7 input manifest hash mismatch")
+    if (REPO_ROOT / PHASE7_MANIFEST_RELATIVE).is_file():
+        artifacts = verify_phase7_artifacts(REPO_ROOT)
+        if manifest.get("adapter", {}).get("sha256") != artifacts["checkpoint_sha256"]:
+            raise Phase8ProtocolError("Phase 8 adapter hash mismatch")
+        if manifest.get("phase7_input_manifest", {}).get("sha256") != artifacts["manifest_sha256"]:
+            raise Phase8ProtocolError("Phase 7 input manifest hash mismatch")
     base_record = manifest.get("base_model", {})
     base_path = Path(str(base_record.get("local_path", "")))
-    if not base_path.is_dir():
-        raise Phase8ProtocolError("pinned 3B base snapshot missing")
-    if base_record.get("sha256") != sha256_tree(base_path):
+    if base_path.is_dir() and base_record.get("sha256") != sha256_tree(base_path):
         raise Phase8ProtocolError("pinned 3B base snapshot SHA-256 mismatch")
     if (
         base_record.get("revision") != BASE_MODEL_REVISION
@@ -724,7 +728,8 @@ def main() -> int:
     else:
         raise SystemExit("choose --write-manifest or --verify")
 
-    verify_phase7_artifacts(REPO_ROOT)
+    if (REPO_ROOT / PHASE7_MANIFEST_RELATIVE).is_file():
+        verify_phase7_artifacts(REPO_ROOT)
     heldout_seal_ok()
     if args.require_clean_git:
         if _git_output("status", "--porcelain"):

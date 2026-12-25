@@ -76,7 +76,8 @@ def _resolve_test_interpreter() -> str:
     Resolution order:
 
     1. `FYP_TEST_PYTHON`, if set and executable - explicit override for CI or alternate hosts.
-    2. The repository's own `.venv/bin/python`, if it exists and is executable.
+    2. The repository's own project venv interpreter (`.venv/bin/python` on POSIX,
+       `.venv/Scripts/python.exe` on Windows), if it exists and is executable.
     3. `sys.executable` - fallback, so this module still works when vendored elsewhere.
 
     This is deliberately separate from `sys.executable` so that the process serving the model
@@ -88,7 +89,10 @@ def _resolve_test_interpreter() -> str:
     if override and Path(override).is_file() and os.access(override, os.X_OK):
         return override
 
-    project_venv = REPO_ROOT / ".venv" / "bin" / "python"
+    if os.name == "nt":
+        project_venv = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+    else:
+        project_venv = REPO_ROOT / ".venv" / "bin" / "python"
     if project_venv.is_file() and os.access(project_venv, os.X_OK):
         return str(project_venv)
 

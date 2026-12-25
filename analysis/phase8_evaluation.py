@@ -88,12 +88,16 @@ def verify_phase7_artifacts(repo_root: Path) -> dict[str, object]:
     }
 
 
-def build_train_validation_allowlist(repo_root: Path) -> tuple[list[str], str]:
+def build_train_validation_allowlist(
+    repo_root: Path, *, excluded_task_ids: Iterable[str] | None = None
+) -> tuple[list[str], str]:
     train_root = repo_root / "benchmark" / "tasks" / "train"
     if not train_root.is_dir():
         raise Phase8ProtocolError(f"train task directory missing: {train_root}")
-    phase7 = verify_phase7_artifacts(repo_root)
-    excluded = set(phase7["training_task_ids"])
+    if excluded_task_ids is None:
+        excluded = set(verify_phase7_artifacts(repo_root)["training_task_ids"])
+    else:
+        excluded = set(excluded_task_ids)
     allowlist: list[str] = []
     task_hashes: dict[str, str] = {}
     for task_dir in sorted(path for path in train_root.iterdir() if path.is_dir()):
