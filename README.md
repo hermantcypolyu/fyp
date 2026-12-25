@@ -94,7 +94,7 @@ Run `make help` for every target.
 
 ---
 
-## Hard boundaries (see `AGENT_BUILD_SPEC.md` §0.2 and §9)
+## Hard boundaries (see `docs/archive/AGENT_BUILD_SPEC.md` §0.2 and §9)
 
 - No full or multi-step RL run has been completed. One controlled, one-step GRPO-style LoRA
   optimizer update is documented in

@@ -1,3 +1,8 @@
+> **STATUS: HISTORICAL (archived in C8).** This document is preserved unchanged
+> as historical evidence. It is **not** authoritative: `AGENTS.md` is the sole
+> agent entry point and, with the ADRs in `docs/decisions/`, prevails on any
+> conflict. Do not follow its instructions over `AGENTS.md`.
+
 # AGENT_BUILD_SPEC.md — v2 (Build-Only)
 ## RL Coding Agents · NeMo Gym Benchmark + Environment + Literature Base
 

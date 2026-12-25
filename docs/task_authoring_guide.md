@@ -6,7 +6,7 @@ This guide is meant to be sufficient on its own. If you follow it end to end you
 produce a task that `make validate && make verify-gold` accepts, without needing to read
 any of the tooling.
 
-Read [AGENT_BUILD_SPEC.md](../AGENT_BUILD_SPEC.md) §5 first if you want the rationale;
+Read [AGENT_BUILD_SPEC.md](archive/AGENT_BUILD_SPEC.md) §5 first if you want the rationale;
 this document is the procedure.
 
 ---

@@ -52,7 +52,7 @@
 | Document | Status | Purpose |
 |---|---|---|
 | [`../README.md`](../README.md) | CURRENT | Project overview |
-| [`../AGENT_BUILD_SPEC.md`](../AGENT_BUILD_SPEC.md) | HISTORICAL | Build spec (archiving to `docs/archive/` in C8) |
+| [`archive/AGENT_BUILD_SPEC.md`](archive/AGENT_BUILD_SPEC.md) | HISTORICAL | Original build spec — archived in C8; superseded by `AGENTS.md` (content preserved apart from a status banner) |
 | [`../HANDOFF.md`](../HANDOFF.md) | NOT-EXECUTED | Ephemeral status snapshot — not a specification (overwrite per session) |
 | [`../PROGRESS.md`](../PROGRESS.md) | NOT-EXECUTED | Ephemeral progress snapshot — not a specification |
 | [`../VERIFICATION_REPORT.md`](../VERIFICATION_REPORT.md) | HISTORICAL | CPU verification report (evidence) |
