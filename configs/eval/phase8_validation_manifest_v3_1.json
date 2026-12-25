@@ -5,7 +5,7 @@
   "created_utc": "2026-12-25T05:00:00Z",
   "provenance": {
     "scheme": "phase8_source_files_sha256_v2",
-    "implementation_base_commit": "873397bf7ffb670aabe9f4ee0d98463fd01a0bd4",
+    "implementation_base_commit": "65e21b8ffcc5953edc937d038dc3b5e93d50887a",
     "implementation_sources_sha256": {
       "analysis/context_budget.py": "f3e35744160912e15dea112777d37c9ebf04e172b99c265baa5f8d00ea5c8fd9",
       "analysis/phase8_evaluation.py": "f46ca71bc24196d592160e0cde6395fe2a6bb5939e1dce83168423db9af4555c",
@@ -34,7 +34,7 @@
       "scripts/check_heldout_seal.py": "1b4acaf39e50b79a7aab9b7cfd00f56a4513b8e5361996d3d45f626677f5e38a",
       "scripts/collect_baseline_rollouts.py": "ea8367b034aa34c95e0c3d2bf3194d1d9e4c4d26822cdda13b2b16b0305210e6",
       "scripts/evaluate_phase8.py": "5bd09d7b11bd33f32dbe96e55b46ef2444da5b4482bc05e2e1d574c2a138b06e",
-      "scripts/phase8_cpu_preflight.py": "c8af27b38b16a79a753de9a46a5e0e1dda460cd8d815953228f32cfa630dd8bc",
+      "scripts/phase8_cpu_preflight.py": "e2a212e36fac7b0a3f2b1cc51a78be1e1d4d134fb91734be82f90c65d1ebe08c",
       "scripts/phase8_gpu0_smoke.py": "196953bbb2450178375890559f93ec43bd70d6c9c9676099d413b02278bd6613",
       "scripts/issue_phase8_user_authorization.py": "a37346f5cba57c0ca836e37ed0e222a6a86ec0e87c0cd4e748bd023d411e8801",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
@@ -368,13 +368,13 @@
       "scripts/collect_baseline_rollouts.py": "ea8367b034aa34c95e0c3d2bf3194d1d9e4c4d26822cdda13b2b16b0305210e6",
       "scripts/evaluate_phase8.py": "5bd09d7b11bd33f32dbe96e55b46ef2444da5b4482bc05e2e1d574c2a138b06e",
       "scripts/issue_phase8_user_authorization.py": "a37346f5cba57c0ca836e37ed0e222a6a86ec0e87c0cd4e748bd023d411e8801",
-      "scripts/phase8_cpu_preflight.py": "c8af27b38b16a79a753de9a46a5e0e1dda460cd8d815953228f32cfa630dd8bc",
+      "scripts/phase8_cpu_preflight.py": "e2a212e36fac7b0a3f2b1cc51a78be1e1d4d134fb91734be82f90c65d1ebe08c",
       "scripts/phase8_gpu0_smoke.py": "196953bbb2450178375890559f93ec43bd70d6c9c9676099d413b02278bd6613",
       "scripts/verify_swe_gym_pilot.py": "8ab6f1095d4b913ab5d4ea4c22cf7a9877ae1ae5af68e604131617ceaa9820b7",
       "training/vllm_adapter.py": "462c6344b9ea79725c7ac4df91c1bec794e038894a1104c07ac68c83065f710a",
       "uv.lock": "d063fc58b823cba3a841f656eec57eecea3b3e1f1b8277cc33fd6ad759ce0736"
     },
-    "sha256": "252c97f5ba25e0368706b9a1e83fcaf20cac00240a6d5c47660163231b85dba8"
+    "sha256": "33b71291ee5da7c4b4f2bda19be39733c02c9a0cd5e3171636840e11c143e7a5"
   },
   "benchmark_train_allowlist_sha256": "fec0445bf806f7d642a0f40228098d9bdb29891e897867121c755caff975365e",
   "base_model": {

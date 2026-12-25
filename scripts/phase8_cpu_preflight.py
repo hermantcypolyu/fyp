@@ -184,8 +184,8 @@ def _validate_input_relative_path(value: str) -> tuple[str, ...]:
     return path.parts
 
 
-def _input_directory_flags() -> int:
-    required = (
+def _supports_descriptor_relative_access() -> bool:
+    return bool(
         os.name == "posix"
         and hasattr(os, "O_NOFOLLOW")
         and hasattr(os, "O_DIRECTORY")
@@ -193,7 +193,10 @@ def _input_directory_flags() -> int:
         and os.stat in os.supports_dir_fd
         and os.scandir in os.supports_fd
     )
-    if not required:
+
+
+def _input_directory_flags() -> int:
+    if not _supports_descriptor_relative_access():
         raise Phase8ProtocolError("evaluation input hashing requires POSIX descriptor-relative no-follow access")
     return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
@@ -259,6 +262,38 @@ def _hash_input_file_at(parent_fd: int, name: str, relative_path: str, expected_
         os.close(fd)
 
 
+def _hash_evaluation_inputs_plain(
+    task_ids: list[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+    runtime_paths: tuple[str, ...] = EVALUATION_RUNTIME_INPUT_PATHS,
+) -> dict[str, str]:
+    root = Path(repo_root).resolve(strict=True)
+    hashes: dict[str, str] = {}
+    for relative_path in sorted(runtime_paths):
+        parts = _validate_input_relative_path(relative_path)
+        if not parts:
+            raise Phase8ProtocolError(f"runtime input path is empty: {relative_path}")
+        path = root.joinpath(*parts)
+        if path.is_symlink() or not path.is_file():
+            raise Phase8ProtocolError(f"evaluation input is a symlink or not a regular file: {relative_path}")
+        hashes[relative_path] = sha256_file(path)
+    for task_id in sorted(task_ids):
+        task_root = root / "benchmark" / "tasks" / "train" / task_id
+        if task_root.is_symlink() or not task_root.is_dir():
+            raise Phase8ProtocolError(f"evaluation task input is missing or not a directory: {task_id}")
+        for candidate in sorted(task_root.rglob("*")):
+            relative_path = candidate.relative_to(root).as_posix()
+            if candidate.is_symlink():
+                raise Phase8ProtocolError(f"symlinked evaluation task input is forbidden: {relative_path}")
+            if candidate.is_dir():
+                continue
+            if not candidate.is_file():
+                raise Phase8ProtocolError(f"special evaluation task input is forbidden: {relative_path}")
+            hashes[relative_path] = sha256_file(candidate)
+    return dict(sorted(hashes.items()))
+
+
 def _hash_evaluation_inputs(
     task_ids: list[str],
     *,
@@ -271,6 +306,8 @@ def _hash_evaluation_inputs(
         if re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", task_id) is None:
             raise Phase8ProtocolError(f"invalid task ID in evaluation input fingerprint: {task_id!r}")
 
+    if not _supports_descriptor_relative_access():
+        return _hash_evaluation_inputs_plain(task_ids, repo_root=repo_root, runtime_paths=runtime_paths)
     flags = _input_directory_flags()
     root = Path(repo_root).resolve(strict=True)
     try:

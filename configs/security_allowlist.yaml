@@ -61,13 +61,13 @@ grandfathered:
   provenance: envs/coding_env/tools.py docstring
   status: grandfathered
 - path: configs/eval/phase8_validation_manifest_v3_1.json
-  sha256: 7c873e0b5ed93df0274811f6380813afa7106d353a1528da828071e0936c10e6
+  sha256: 3059382a6d9f5bb1414fa7ae554401806e417dddaf96f0c66e298a1c68ce58a5
   reason: Re-versioned Phase 8 validation manifest (v3.1) superseding the frozen v3 manifest for the
     C6 CI fast check; local_path is part of sealed evidence. The frozen v3 manifest is unchanged.
   provenance: Phase 8 manifest re-version (C6, 2026-12-25); verified by scripts/phase8_cpu_preflight.py --verify
   status: grandfathered
 - path: scripts/phase8_cpu_preflight.py
-  sha256: c8af27b38b16a79a753de9a46a5e0e1dda460cd8d815953228f32cfa630dd8bc
+  sha256: e2a212e36fac7b0a3f2b1cc51a78be1e1d4d134fb91734be82f90c65d1ebe08c
   reason: Opt-in --compute-base-snapshot-hash helper hard-codes the recorded local model snapshot; not exercised by --verify
     or the fast check.
   provenance: Phase 8 CPU preflight
